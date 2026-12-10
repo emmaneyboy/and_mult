@@ -92,13 +92,13 @@ Java_org_example_dnstt_vpn_NativeCore_setLoadBalancing(JNIEnv *env, jobject self
 JNIEXPORT jlongArray JNICALL
 Java_org_example_dnstt_vpn_NativeCore_cloneStats(JNIEnv *env, jobject self, jlong handle)
 {
-    int64_t stats[3];
+    int64_t stats[5];
     if (!GoCloneStats(handle, stats))
         return NULL;
-    jlong values[] = { stats[0], stats[1], stats[2] };
-    jlongArray result = (*env)->NewLongArray(env, 3);
+    jlong values[] = { stats[0], stats[1], stats[2], stats[3], stats[4] };
+    jlongArray result = (*env)->NewLongArray(env, 5);
     if (result)
-        (*env)->SetLongArrayRegion(env, result, 0, 3, values);
+        (*env)->SetLongArrayRegion(env, result, 0, 5, values);
     return result;
 }
 

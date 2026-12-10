@@ -39,6 +39,7 @@ internal class ProfileStore(context: Context) {
         }
         val data = JSONObject().put("profiles", profiles).put("clones", clones)
             .put("loadBalancing", config.loadBalancing.name).put("loggingEnabled", config.loggingEnabled)
+            .put("vpnSettings", encodeSettings(config.settings))
             .toString().encodeToByteArray()
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
@@ -90,6 +91,34 @@ internal fun decodeConfiguration(root: JSONObject): TunnelConfiguration {
         },
         loadBalancing = LoadBalancing.entries.firstOrNull { it.name == root.optString("loadBalancing") }
             ?: LoadBalancing.ADAPTIVE,
-        loggingEnabled = root.optBoolean("loggingEnabled", true)
+        loggingEnabled = root.optBoolean("loggingEnabled", true),
+        settings = decodeSettings(root.optJSONObject("vpnSettings"))
+    )
+}
+
+private fun encodeSettings(settings: VpnSettings): JSONObject = JSONObject()
+    .put("tunnelMode", settings.tunnelMode.name)
+    .put("retryCount", settings.retryCount)
+    .put("keepAliveEnabled", settings.keepAliveEnabled)
+    .put("keepAliveIntervalSeconds", settings.keepAliveIntervalSeconds)
+    .put("keepAliveTimeoutSeconds", settings.keepAliveTimeoutSeconds)
+    .put("keepAliveTarget", settings.keepAliveTarget)
+    .put("sendBufferBytes", settings.sendBufferBytes)
+    .put("receiveBufferBytes", settings.receiveBufferBytes)
+    .put("showDisconnectedNotification", settings.showDisconnectedNotification)
+
+private fun decodeSettings(record: JSONObject?): VpnSettings {
+    val defaults = VpnSettings()
+    if (record == null) return defaults
+    return VpnSettings(
+        tunnelMode = TunnelMode.entries.firstOrNull { it.name == record.optString("tunnelMode") } ?: defaults.tunnelMode,
+        retryCount = record.optInt("retryCount", defaults.retryCount),
+        keepAliveEnabled = record.optBoolean("keepAliveEnabled", defaults.keepAliveEnabled),
+        keepAliveIntervalSeconds = record.optInt("keepAliveIntervalSeconds", defaults.keepAliveIntervalSeconds),
+        keepAliveTimeoutSeconds = record.optInt("keepAliveTimeoutSeconds", defaults.keepAliveTimeoutSeconds),
+        keepAliveTarget = record.optString("keepAliveTarget", defaults.keepAliveTarget),
+        sendBufferBytes = record.optInt("sendBufferBytes", defaults.sendBufferBytes),
+        receiveBufferBytes = record.optInt("receiveBufferBytes", defaults.receiveBufferBytes),
+        showDisconnectedNotification = record.optBoolean("showDisconnectedNotification", defaults.showDisconnectedNotification)
     )
 }

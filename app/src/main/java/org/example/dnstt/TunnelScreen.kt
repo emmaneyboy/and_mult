@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -69,6 +70,7 @@ import org.example.dnstt.model.LoadBalancing
 import org.example.dnstt.model.ProfileArchive
 import org.example.dnstt.model.TunnelProfile
 import org.example.dnstt.model.VpnState
+import org.example.dnstt.vpn.VpnNotifications
 import org.example.dnstt.vpn.TunnelVpnService.Companion.ACTION_START
 import org.example.dnstt.vpn.TunnelVpnService.Companion.ACTION_STOP
 import java.io.IOException
@@ -77,7 +79,8 @@ private enum class Page(val label: String, val icon: ImageVector) {
     OVERVIEW("Overview", Icons.Filled.Home),
     CLONES("Clones", Icons.AutoMirrored.Filled.List),
     PROFILES("Profiles", Icons.Filled.Person),
-    LOGS("Logs", Icons.Filled.Info)
+    LOGS("Logs", Icons.Filled.Info),
+    SETTINGS("Settings", Icons.Filled.Settings)
 }
 
 private sealed interface TunnelDialog {
@@ -90,7 +93,12 @@ private sealed interface TunnelDialog {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun TunnelScreen(manager: CloneManager, command: (String, List<String>) -> Unit) {
+internal fun TunnelScreen(
+    manager: CloneManager,
+    command: (String, List<String>) -> Unit,
+    notificationAccess: Boolean,
+    manageNotifications: () -> Unit
+) {
     val configuration by manager.configuration.collectAsStateWithLifecycle()
     val vpn by manager.vpn.collectAsStateWithLifecycle()
     val storageError by manager.storageError.collectAsStateWithLifecycle()
@@ -102,7 +110,8 @@ internal fun TunnelScreen(manager: CloneManager, command: (String, List<String>)
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    val contentResolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val contentResolver = context.contentResolver
 
     fun message(text: String) { scope.launch { snackbar.showSnackbar(text) } }
 
@@ -261,6 +270,18 @@ internal fun TunnelScreen(manager: CloneManager, command: (String, List<String>)
                                 val logs by manager.logs.collectAsStateWithLifecycle()
                                 LogsPage(config.loggingEnabled, !busy, logs, { enabled -> submit { manager.setLogging(enabled) } },
                                     manager::clearLogs)
+                            }
+                            Page.SETTINGS -> {
+                                val runtime by manager.runtime.collectAsStateWithLifecycle()
+                                SettingsPage(config.settings, notificationAccess, runtime, busy, manageNotifications) { draft ->
+                                    submit {
+                                        manager.saveSettings(draft)
+                                        if (!draft.showDisconnectedNotification && manager.vpn.value.state == VpnState.OFF) {
+                                            VpnNotifications(context).dismiss()
+                                        }
+                                        message("VPN settings saved.")
+                                    }
+                                }
                             }
                         }
                     }

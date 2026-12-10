@@ -37,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -104,7 +105,8 @@ internal fun ClonesPage(
             if (selecting) {
                 val allSelected = visible.isNotEmpty() && selected.size == visible.size
                 val start = selected.filter {
-                    profiles.getValue(it.profileId).sshPassword.isNotEmpty() && !isStartingOrRunning(runtime[it.id]?.state)
+                    profiles.getValue(it.profileId).sshPassword.isNotEmpty() &&
+                        !isStartingOrRunning(runtime[it.id]?.state) && runtime[it.id]?.state != CloneState.NEEDS_TRUST
                 }.map { it.id }
                 val stop = selected.filter {
                     isStartingOrRunning(runtime[it.id]?.state) || runtime[it.id]?.state == CloneState.NEEDS_TRUST
@@ -210,6 +212,8 @@ private fun CloneCard(
                 if (runtime.state == CloneState.RUNNING) {
                     Text("${runtime.activeConnections} active · ${runtime.latencyMs} ms · ${runtime.failurePermille / 10}% failures",
                         style = MaterialTheme.typography.bodySmall)
+                    Text(if (runtime.keepAliveEnabled) keepAliveSummary(LocalContext.current, runtime.lastKeepAliveMillis)
+                        else "Keep alive is off for this connection.", style = MaterialTheme.typography.bodySmall)
                 }
                 FormError(runtime.detail)
                 if (!selecting) {

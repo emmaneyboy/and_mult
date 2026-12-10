@@ -43,7 +43,7 @@ data class TunnelProfile(
         require(weight in 1..100) { "Weight must be between 1 and 100." }
         require(dnsttResolvers.isNotEmpty()) { "Enter at least one UDP resolver IP." }
         return copy(name = name, host = domain, sshUser = username, dnsttServerPublicKey = key,
-            dnsttResolvers = dnsttResolvers.map { UdpResolver.parse(it).toString() }.distinct())
+            dnsttResolvers = dnsttResolvers.map { IpEndpoint.parse(it, defaultPort = 53, label = "UDP resolver").toString() }.distinct())
     }
 }
 
@@ -58,11 +58,11 @@ enum class LoadBalancing(val nativeValue: Int, val label: String, val descriptio
     LOWEST_LATENCY(3, "Lowest latency", "Favors fast channel opens and penalizes recent transport failures.")
 }
 
-data class UdpResolver(val ip: String, val port: Int) {
+internal data class IpEndpoint(val ip: String, val port: Int) {
     override fun toString(): String = if (':' in ip) "[$ip]:$port" else "$ip:$port"
 
     companion object {
-        fun parse(text: String): UdpResolver {
+        fun parse(text: String, defaultPort: Int, label: String): IpEndpoint {
             val input = text.trim()
             val bracketed = Regex("""\[([0-9a-fA-F:.]+)](?::([0-9]+))?""").matchEntire(input)
             val (host, portText) = when {
@@ -70,14 +70,14 @@ data class UdpResolver(val ip: String, val port: Int) {
                 input.count { it == ':' } == 1 -> input.substringBefore(':') to input.substringAfter(':')
                 else -> input to null
             }
-            val port = if (portText == null) 53 else portText.toIntOrNull() ?: 0
-            require(port in 1..65535) { "Enter a UDP resolver port between 1 and 65535." }
+            val port = if (portText == null) defaultPort else portText.toIntOrNull() ?: 0
+            require(port in 1..65535) { "Enter a $label port between 1 and 65535." }
             val family = if (':' in host) OsConstants.AF_INET6 else OsConstants.AF_INET
             val numeric = Os.inet_pton(family, host)
             require(numeric != null && !numeric.isAnyLocalAddress && !numeric.isMulticastAddress) {
-                "Enter a UDP resolver IP, e.g. 8.8.8.8:53 or [2001:4860:4860::8888]:53."
+                "Enter a numeric IP for the $label. Use brackets around IPv6 when specifying a port."
             }
-            return UdpResolver(requireNotNull(numeric.hostAddress), port)
+            return IpEndpoint(requireNotNull(numeric.hostAddress), port)
         }
     }
 }
@@ -101,19 +101,22 @@ data class CloneRuntime(
     val activeConnections: Long = 0,
     val detail: String? = null,
     val pendingHostKey: PendingHostKey? = null,
-    val resolver: String? = null
+    val resolver: String? = null,
+    val keepAliveEnabled: Boolean = false,
+    val lastKeepAliveMillis: Long? = null
 )
 
 data class TunnelConfiguration(
     val profiles: List<TunnelProfile> = emptyList(),
     val clones: List<CloneInstance> = emptyList(),
     val loadBalancing: LoadBalancing = LoadBalancing.ADAPTIVE,
-    val loggingEnabled: Boolean = true
+    val loggingEnabled: Boolean = true,
+    val settings: VpnSettings = VpnSettings()
 )
 
-enum class VpnState { OFF, WAITING, CONNECTED, NO_CLONES, STOPPING }
+enum class VpnState { OFF, WAITING, VERIFYING, CONNECTED, RETRYING, STOPPING }
 
-data class VpnStatus(val state: VpnState = VpnState.OFF, val detail: String? = null)
+data class VpnStatus(val state: VpnState = VpnState.OFF, val detail: String? = null, val runningClones: Int = 0)
 
 enum class LogLevel(val label: String) { INFO("Info"), WARNING("Warning"), ERROR("Error") }
 

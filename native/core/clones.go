@@ -20,11 +20,14 @@ const (
 )
 
 type cloneConfig struct {
-	Host        string `json:"host"`
-	DNSTTKey    string `json:"dnsttKey"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	Fingerprint string `json:"fingerprint"`
+	Host               string           `json:"host"`
+	DNSTTKey           string           `json:"dnsttKey"`
+	Username           string           `json:"username"`
+	Password           string           `json:"password"`
+	Fingerprint        string           `json:"fingerprint"`
+	SendBufferBytes    int              `json:"sendBufferBytes"`
+	ReceiveBufferBytes int              `json:"receiveBufferBytes"`
+	KeepAlive          *keepAliveConfig `json:"keepAlive"`
 }
 
 type clonePool struct {
@@ -36,17 +39,19 @@ type clonePool struct {
 }
 
 type sshClone struct {
-	id          int64
-	ctx         context.Context
-	cancel      context.CancelFunc
-	client      *ssh.Client // published once, after authentication
-	weight      int
-	active      int
-	opening     int
-	latencyMs   float64
-	failureRate float64
-	credit      int
-	lastPicked  uint64
+	id                  int64
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	client              *ssh.Client // published once, after authentication
+	weight              int
+	active              int
+	opening             int
+	latencyMs           float64
+	failureRate         float64
+	credit              int
+	lastPicked          uint64
+	lastKeepAliveMillis int64
+	endReason           cloneEndReason
 }
 
 func (p *clonePool) add(weight int) int64 {
@@ -89,10 +94,10 @@ func (p *clonePool) stats(id int64) []int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c := p.clones[id]
-	if c == nil || c.client == nil || c.ctx.Err() != nil {
+	if c == nil || c.client == nil {
 		return nil
 	}
-	return []int64{int64(c.latencyMs), int64(c.active), int64(c.failureRate * 1000)}
+	return []int64{int64(c.latencyMs), int64(c.active), int64(c.failureRate * 1000), c.lastKeepAliveMillis, int64(c.endReason)}
 }
 
 // connect takes ownership of the connected UDP socket, including on failure.
@@ -104,6 +109,21 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 	if clone == nil || clone.ctx.Err() != nil {
 		udp.Close()
 		return "stopped"
+	}
+	keepAlive, valid := resolveKeepAlive(config.KeepAlive)
+	send := udpBufferSize(config.SendBufferBytes)
+	receive := udpBufferSize(config.ReceiveBufferBytes)
+	if !valid || send == 0 || receive == 0 {
+		udp.Close()
+		return "settings"
+	}
+	if err := udp.SetWriteBuffer(send); err != nil {
+		udp.Close()
+		return "buffers"
+	}
+	if err := udp.SetReadBuffer(receive); err != nil {
+		udp.Close()
+		return "buffers"
 	}
 	ctx, cancel := context.WithTimeout(clone.ctx, cloneHandshakeTimeout)
 	defer cancel()
@@ -146,12 +166,23 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 	}
 	clone.client = client
 	clone.latencyMs = latency
+	clone.endReason = cloneRunning
 	if p.mode == balanceWeightedRoundRobin {
 		p.resetRoundRobin()
 	}
 	p.mu.Unlock()
-	go watchClone(clone, session, client)
+	go p.watchClone(clone, session, client, keepAlive)
 	return "ok"
+}
+
+func udpBufferSize(value int) int {
+	if value == 0 {
+		return 32 * 1024
+	}
+	if value < 4*1024 || value > 1024*1024 {
+		return 0
+	}
+	return value
 }
 
 type hostKeyError struct {
@@ -208,35 +239,6 @@ func sshStatus(err error) string {
 		return "auth"
 	}
 	return "ssh"
-}
-
-func watchClone(clone *sshClone, session *dnsttSession, client *ssh.Client) {
-	defer session.close()
-	defer clone.cancel()
-	stopAbort := context.AfterFunc(clone.ctx, session.abort)
-	defer stopAbort()
-	closed := make(chan struct{})
-	go func() {
-		client.Wait()
-		close(closed)
-	}()
-	keepalive := time.NewTicker(25 * time.Second)
-	defer keepalive.Stop()
-	for {
-		select {
-		case <-closed:
-			return
-		case <-clone.ctx.Done():
-			return
-		case <-keepalive.C:
-			timeout := time.AfterFunc(20*time.Second, session.abort)
-			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-			// Even a negative reply establishes that the SSH connection is alive.
-			if !timeout.Stop() || err != nil {
-				return
-			}
-		}
-	}
 }
 
 func (p *clonePool) reserve(excluded map[*sshClone]bool) *sshClone {

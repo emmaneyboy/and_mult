@@ -28,7 +28,11 @@ class VpnPermissionActivity : ComponentActivity() {
             val command = Intent(this, TunnelVpnService::class.java)
                 .setAction(intent.action)
                 .putStringArrayListExtra(TunnelVpnService.EXTRA_CLONES, intent.getStringArrayListExtra(TunnelVpnService.EXTRA_CLONES))
-            startForegroundService(command)
+            when (manager.vpn.value.state) {
+                VpnState.OFF -> startForegroundService(command)
+                VpnState.STOPPING -> Unit
+                else -> startService(command)
+            }
         } else if (manager.vpn.value.state == VpnState.OFF) {
             manager.setVpn(VpnStatus(detail = "VPN permission was not granted."))
         }

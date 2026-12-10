@@ -23,6 +23,7 @@ import org.example.dnstt.model.ResolverAssignment
 import org.example.dnstt.model.TrafficMeter
 import org.example.dnstt.model.TunnelConfiguration
 import org.example.dnstt.model.TunnelProfile
+import org.example.dnstt.model.VpnSettings
 import org.example.dnstt.model.VpnState
 import org.example.dnstt.model.VpnStatus
 
@@ -135,6 +136,10 @@ class CloneManager(context: Context) {
 
     suspend fun setLogging(enabled: Boolean) = update { it.copy(loggingEnabled = enabled) }
 
+    suspend fun saveSettings(settings: VpnSettings) = update("Updated VPN settings.") {
+        it.copy(settings = settings.validated())
+    }
+
     fun clearLogs() { recentLogs.value = emptyList() }
 
     internal fun setRuntime(id: String, status: CloneRuntime) {
@@ -142,7 +147,12 @@ class CloneManager(context: Context) {
         val previous = running.value[id] ?: CloneRuntime()
         if (status == previous) return
         running.value += id to status
-        if (status.state == previous.state && status.detail == previous.detail) return
+        if (status.state == previous.state && status.detail == previous.detail) {
+            if (status.state == CloneState.RUNNING && previous.lastKeepAliveMillis == null && status.lastKeepAliveMillis != null) {
+                log("Clone ${clone.ordinal} · Keep alive check passed.")
+            }
+            return
+        }
         val message = status.detail ?: when (status.state) {
             CloneState.STARTING -> "Connecting to DNSTT and SSH."
             CloneState.NEEDS_TRUST -> "Waiting for SSH host key verification."
@@ -159,21 +169,22 @@ class CloneManager(context: Context) {
         log("Clone ${clone.ordinal} · $message", level)
     }
 
-    internal fun clearRuntime() { running.value = emptyMap() }
-
     internal fun setVpn(status: VpnStatus) {
-        if (currentVpn.value == status) return
+        val previous = currentVpn.value
+        if (previous == status) return
         currentVpn.value = status
+        if (previous.state == status.state && previous.detail == status.detail) return
         val message = status.detail ?: when (status.state) {
             VpnState.OFF -> "VPN disconnected."
             VpnState.WAITING -> "Preparing VPN and waiting for an authenticated clone."
+            VpnState.VERIFYING -> "Waiting for SSH host key verification."
             VpnState.CONNECTED -> "VPN routing is active."
-            VpnState.NO_CLONES -> "VPN traffic paused: no clones are running."
+            VpnState.RETRYING -> "No tunnel is connected. Reconnecting."
             VpnState.STOPPING -> "Disconnecting VPN."
         }
         val level = when {
             status.detail != null -> LogLevel.ERROR
-            status.state == VpnState.NO_CLONES -> LogLevel.WARNING
+            status.state == VpnState.RETRYING || status.state == VpnState.VERIFYING -> LogLevel.WARNING
             else -> LogLevel.INFO
         }
         log(message, level)

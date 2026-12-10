@@ -28,6 +28,24 @@ class ProfileFilesTest {
         assertEquals(CloneInstance("clone-a", "profile-a", 6, 7, "192.0.2.53:53"), configuration.clones.single())
         assertEquals(LoadBalancing.ADAPTIVE, configuration.loadBalancing)
         assertTrue(configuration.loggingEnabled)
+        assertEquals(VpnSettings(), configuration.settings)
+        assertEquals(32_768, configuration.settings.sendBufferBytes)
+        assertEquals(32_768, configuration.settings.receiveBufferBytes)
+    }
+
+    @Test
+    fun readsSavedVpnSettings() {
+        val configuration = decodeConfiguration(JSONObject("""
+            {"profiles":[],"clones":[],"vpnSettings":{
+              "tunnelMode":"SINGLE","retryCount":0,"keepAliveEnabled":false,"keepAliveIntervalSeconds":60,
+              "keepAliveTimeoutSeconds":8,"keepAliveTarget":"192.0.2.53:443","sendBufferBytes":65536,
+              "receiveBufferBytes":131072,"showDisconnectedNotification":false
+            }}
+        """.trimIndent()))
+
+        assertEquals(VpnSettings(tunnelMode = TunnelMode.SINGLE, retryCount = 0, keepAliveEnabled = false,
+            keepAliveIntervalSeconds = 60, keepAliveTimeoutSeconds = 8, keepAliveTarget = "192.0.2.53:443",
+            sendBufferBytes = 65_536, receiveBufferBytes = 131_072, showDisconnectedNotification = false), configuration.settings)
     }
 
     @Test

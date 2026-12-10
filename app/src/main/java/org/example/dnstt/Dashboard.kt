@@ -22,6 +22,7 @@ import org.example.dnstt.model.CloneRuntime
 import org.example.dnstt.model.CloneState
 import org.example.dnstt.model.TrafficStatistics
 import org.example.dnstt.model.TunnelConfiguration
+import org.example.dnstt.model.TunnelMode
 import org.example.dnstt.model.VpnState
 import org.example.dnstt.model.VpnStatus
 
@@ -47,13 +48,16 @@ internal fun Dashboard(
                     Text("VPN connection", style = MaterialTheme.typography.labelLarge)
                     Text(vpnTitle(vpn.state), style = MaterialTheme.typography.headlineSmall)
                     Text("$connectedClones of ${config.clones.size} clones running", style = MaterialTheme.typography.bodyMedium)
+                    Text(config.settings.tunnelMode.label, style = MaterialTheme.typography.labelMedium)
                     FormError(vpn.detail)
                     if (vpn.state == VpnState.OFF && targets.isEmpty()) {
                         Text(if (readyProfiles.isEmpty()) "Set up a profile with an SSH password to get started."
                             else "Add a clone to your profile to get started.", style = MaterialTheme.typography.bodyMedium)
                         Button(onClick = openSetup) { Text(if (readyProfiles.isEmpty()) "Open profiles" else "Open clones") }
                     } else if (vpn.state == VpnState.OFF) {
-                        Button(onClick = { connect(targets) }) { Text("Connect VPN") }
+                        Button(onClick = { connect(targets) }) {
+                            Text(if (config.settings.tunnelMode == TunnelMode.SINGLE) "Connect one tunnel" else "Connect VPN")
+                        }
                         if (targets.size != config.clones.size) {
                             Text("Profiles without a saved SSH password are skipped.", style = MaterialTheme.typography.bodySmall)
                         }
@@ -92,8 +96,9 @@ internal fun Dashboard(
 private fun vpnTitle(state: VpnState) = when (state) {
     VpnState.OFF -> "Disconnected"
     VpnState.WAITING -> "Waiting for a clone"
+    VpnState.VERIFYING -> "SSH verification needed"
     VpnState.CONNECTED -> "Connected"
-    VpnState.NO_CLONES -> "Traffic paused"
+    VpnState.RETRYING -> "Reconnecting"
     VpnState.STOPPING -> "Disconnecting"
 }
 

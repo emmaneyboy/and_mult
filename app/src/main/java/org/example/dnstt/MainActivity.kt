@@ -18,6 +18,7 @@ import org.example.dnstt.vpn.TunnelVpnService
 class MainActivity : ComponentActivity() {
     private val manager by lazy { CloneManager(applicationContext) }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

@@ -1,0 +1,356 @@
+package org.example.dnstt
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.example.dnstt.clones.CloneManager
+import org.example.dnstt.model.CloneInstance
+import org.example.dnstt.model.CloneRuntime
+import org.example.dnstt.model.CloneState
+import org.example.dnstt.model.PendingHostKey
+import org.example.dnstt.model.TunnelConfiguration
+import org.example.dnstt.model.TunnelProfile
+import org.example.dnstt.vpn.TunnelVpnService.Companion.ACTION_RESTART
+import org.example.dnstt.vpn.TunnelVpnService.Companion.ACTION_START
+import org.example.dnstt.vpn.TunnelVpnService.Companion.ACTION_STOP_CLONE
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ClonesPage(
+    config: TunnelConfiguration,
+    runtime: Map<String, CloneRuntime>,
+    commandsEnabled: Boolean,
+    add: (TunnelProfile?) -> Unit,
+    command: (String, List<String>) -> Unit,
+    delete: (List<CloneInstance>, () -> Unit) -> Unit,
+    duplicate: (CloneInstance) -> Unit,
+    changeWeight: (CloneInstance) -> Unit,
+    verify: (CloneInstance, PendingHostKey) -> Unit
+) {
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    var selection by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    val profiles = config.profiles.associateBy { it.id }
+    val selectedProfile = filter?.let { profiles[it] }
+    val visible = if (selectedProfile == null) config.clones else config.clones.filter { it.profileId == selectedProfile.id }
+    val selectedIds = selection.orEmpty().toSet()
+    val selected = visible.filter { it.id in selectedIds }
+    val selecting = selection != null
+    val canAdd = config.clones.size < CloneManager.MAX_CLONES
+
+    fun toggle(id: String) {
+        selection = ArrayList(if (id in selectedIds) selectedIds - id else selectedIds + id)
+    }
+
+    BackHandler(enabled = selecting) { selection = null }
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Clones", style = MaterialTheme.typography.titleLarge)
+                    Text("${config.clones.size} of ${CloneManager.MAX_CLONES} slots used",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (selecting) TextButton(onClick = { selection = null }) { Text("Done") }
+                else Button(enabled = canAdd, onClick = { add(selectedProfile) }) { Text("Add clones") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
+                if (config.profiles.size > 1) {
+                    ProfileFilter(config.profiles, selectedProfile) {
+                        filter = it?.id
+                        if (selecting) selection = arrayListOf()
+                    }
+                }
+                if (!selecting && visible.isNotEmpty()) {
+                    TextButton(onClick = { selection = arrayListOf() }) { Text("Select clones") }
+                }
+            }
+            if (selecting) {
+                val allSelected = visible.isNotEmpty() && selected.size == visible.size
+                val start = selected.filter {
+                    profiles.getValue(it.profileId).sshPassword.isNotEmpty() && !isStartingOrRunning(runtime[it.id]?.state)
+                }.map { it.id }
+                val stop = selected.filter {
+                    isStartingOrRunning(runtime[it.id]?.state) || runtime[it.id]?.state == CloneState.NEEDS_TRUST
+                }.map { it.id }
+                val restart = selected.filter {
+                    profiles.getValue(it.profileId).sshPassword.isNotEmpty() &&
+                        (runtime[it.id]?.state ?: CloneState.STOPPED) != CloneState.STOPPED
+                }.map { it.id }
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${selected.size} selected", modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleMedium)
+                            TextButton(enabled = visible.isNotEmpty(), onClick = {
+                                selection = if (allSelected) arrayListOf() else ArrayList(visible.map { it.id })
+                            }) { Text(if (allSelected) "Clear selection" else "Select all shown") }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(enabled = commandsEnabled && start.isNotEmpty(), onClick = { command(ACTION_START, start) }) { Text("Start") }
+                            TextButton(enabled = commandsEnabled && stop.isNotEmpty(), onClick = { command(ACTION_STOP_CLONE, stop) }) { Text("Stop") }
+                            TextButton(enabled = commandsEnabled && restart.isNotEmpty(), onClick = { command(ACTION_RESTART, restart) }) { Text("Restart") }
+                            TextButton(enabled = selected.isNotEmpty(), onClick = { delete(selected) { selection = null } }) { Text("Delete") }
+                        }
+                    }
+                }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (visible.isEmpty()) {
+                item {
+                    Text(if (selectedProfile == null) "No clones yet. Add clones from a saved profile."
+                        else "This profile has no clones.", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            items(visible, key = { it.id }) { clone ->
+                CloneCard(
+                    clone, profiles.getValue(clone.profileId), runtime[clone.id] ?: CloneRuntime(),
+                    commandsEnabled, canAdd, selecting, clone.id in selectedIds, { toggle(clone.id) },
+                    command = { action -> command(action, listOf(clone.id)) },
+                    duplicate = { duplicate(clone) }, changeWeight = { changeWeight(clone) },
+                    delete = { delete(listOf(clone)) {} }, verify = { verify(clone, it) }
+                )
+            }
+        }
+    }
+}
+
+private fun isStartingOrRunning(state: CloneState?) = when (state) {
+    CloneState.STARTING, CloneState.RUNNING, CloneState.RECONNECTING -> true
+    else -> false
+}
+
+@Composable
+private fun ProfileFilter(profiles: List<TunnelProfile>, selected: TunnelProfile?, select: (TunnelProfile?) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        FilterChip(selected = selected != null, onClick = { expanded = true }, label = {
+            Text(selected?.name ?: "All profiles", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        })
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("All profiles") }, onClick = { expanded = false; select(null) })
+            profiles.forEach { profile ->
+                DropdownMenuItem(text = { Text(profile.name) }, onClick = { expanded = false; select(profile) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloneCard(
+    clone: CloneInstance,
+    profile: TunnelProfile,
+    runtime: CloneRuntime,
+    commandsEnabled: Boolean,
+    canDuplicate: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    toggleSelection: () -> Unit,
+    command: (String) -> Unit,
+    duplicate: () -> Unit,
+    changeWeight: () -> Unit,
+    delete: () -> Unit,
+    verify: (PendingHostKey) -> Unit
+) {
+    val canStart = commandsEnabled && profile.sshPassword.isNotEmpty()
+    val selection = if (selecting) Modifier.toggleable(selected, role = Role.Checkbox, onValueChange = { toggleSelection() }) else Modifier
+    Card(Modifier.fillMaxWidth().then(selection)) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Top) {
+            if (selecting) Checkbox(checked = selected, onCheckedChange = null, modifier = Modifier.padding(10.dp))
+            Column(Modifier.weight(1f).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Clone ${clone.ordinal}", style = MaterialTheme.typography.titleMedium)
+                CloneStatus(runtime.state)
+                Text("${profile.name} · Weight ${clone.weight}", style = MaterialTheme.typography.bodyMedium)
+                val resolver = if (runtime.state == CloneState.RUNNING || runtime.state == CloneState.STARTING) runtime.resolver else null
+                Text("UDP ${resolver ?: clone.resolver}", style = MaterialTheme.typography.bodySmall)
+                if (resolver != null && resolver != clone.resolver) {
+                    Text("Next connection: ${clone.resolver}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (runtime.state == CloneState.RUNNING) {
+                    Text("${runtime.activeConnections} active · ${runtime.latencyMs} ms · ${runtime.failurePermille / 10}% failures",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                FormError(runtime.detail)
+                if (!selecting) {
+                    when (runtime.state) {
+                        CloneState.STOPPED, CloneState.FAILED -> if (profile.sshPassword.isNotEmpty()) {
+                            TextButton(enabled = canStart, onClick = { command(ACTION_START) }) { Text("Start") }
+                        } else {
+                            Text("Add the SSH password in Profiles to start.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        CloneState.NEEDS_TRUST -> runtime.pendingHostKey?.let { key ->
+                            TextButton(enabled = commandsEnabled, onClick = { verify(key) }) { Text("Verify key") }
+                        }
+                        else -> TextButton(enabled = commandsEnabled, onClick = { command(ACTION_STOP_CLONE) }) { Text("Stop") }
+                    }
+                }
+            }
+            if (!selecting) {
+                ActionsMenu("Clone ${clone.ordinal} actions", buildList {
+                    if (runtime.state != CloneState.STOPPED) {
+                        add(MenuAction("Restart", canStart) { command(ACTION_RESTART) })
+                    }
+                    if (runtime.state == CloneState.NEEDS_TRUST) {
+                        add(MenuAction("Stop", commandsEnabled) { command(ACTION_STOP_CLONE) })
+                    }
+                    add(MenuAction("Duplicate", canDuplicate, duplicate))
+                    add(MenuAction("Change weight", run = changeWeight))
+                    add(MenuAction("Delete clone", run = delete))
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloneStatus(state: CloneState) {
+    val colors = MaterialTheme.colorScheme
+    val label = when (state) {
+        CloneState.STARTING -> "Connecting"
+        CloneState.NEEDS_TRUST -> "SSH verification needed"
+        CloneState.RUNNING -> "Running"
+        CloneState.RECONNECTING -> "Reconnecting"
+        CloneState.STOPPED -> "Stopped"
+        CloneState.FAILED -> "Failed"
+    }
+    val (container, content) = when (state) {
+        CloneState.RUNNING -> colors.primaryContainer to colors.onPrimaryContainer
+        CloneState.FAILED -> colors.errorContainer to colors.onErrorContainer
+        CloneState.NEEDS_TRUST, CloneState.RECONNECTING -> colors.tertiaryContainer to colors.onTertiaryContainer
+        else -> colors.surfaceVariant to colors.onSurfaceVariant
+    }
+    Surface(shape = MaterialTheme.shapes.small, color = container, contentColor = content) {
+        Text(label, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ProfilesPage(
+    config: TunnelConfiguration,
+    commandsEnabled: Boolean,
+    fileActionsEnabled: Boolean,
+    create: () -> Unit,
+    edit: (TunnelProfile) -> Unit,
+    addClones: (TunnelProfile) -> Unit,
+    startClones: (List<String>) -> Unit,
+    reassign: (TunnelProfile) -> Unit,
+    forgetKey: (TunnelProfile) -> Unit,
+    delete: (TunnelProfile) -> Unit,
+    importFile: () -> Unit,
+    exportFile: (String?) -> Unit
+) {
+    val groups = config.clones.groupBy { it.profileId }
+    PageList {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Profiles", style = MaterialTheme.typography.titleLarge)
+                    Text("Saved connection settings", style = MaterialTheme.typography.bodySmall)
+                }
+                Button(onClick = create) { Text("New profile") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = fileActionsEnabled, onClick = importFile) { Text("Import") }
+                OutlinedButton(enabled = fileActionsEnabled && config.profiles.isNotEmpty(), onClick = { exportFile(null) }) {
+                    Text("Export all")
+                }
+            }
+            Text("Profile files contain connection settings. SSH passwords stay on this device.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (config.profiles.isEmpty()) item { Text("Create or import a profile to add clones.") }
+        items(config.profiles, key = { it.id }) { profile ->
+            val clones = groups[profile.id].orEmpty()
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(profile.name, style = MaterialTheme.typography.titleMedium)
+                            Text(profile.host, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        ActionsMenu("Profile actions", buildList {
+                            add(MenuAction("Start profile clones", commandsEnabled && clones.isNotEmpty() && profile.sshPassword.isNotEmpty()) {
+                                startClones(clones.map { it.id })
+                            })
+                            add(MenuAction("Reassign resolvers", profile.dnsttResolvers.size > 1 && clones.isNotEmpty()) { reassign(profile) })
+                            add(MenuAction("Export profile", fileActionsEnabled) { exportFile(profile.id) })
+                            if (profile.sshFingerprint.isNotEmpty()) add(MenuAction("Forget SSH key") { forgetKey(profile) })
+                            add(MenuAction("Delete profile") { delete(profile) })
+                        })
+                    }
+                    val resolverSummary = if (profile.dnsttResolvers.size == 1) "UDP ${profile.dnsttResolvers.first()}" else
+                        "${profile.dnsttResolvers.size} UDP resolvers · ${profile.resolverAssignment.label}"
+                    val cloneSummary = if (clones.size == 1) "1 clone" else "${clones.size} clones"
+                    Text("$resolverSummary · $cloneSummary", style = MaterialTheme.typography.bodySmall)
+                    if (profile.sshPassword.isEmpty()) FormError("Add an SSH password to use this profile.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { edit(profile) }) { Text("Edit") }
+                        TextButton(enabled = config.clones.size < CloneManager.MAX_CLONES, onClick = { addClones(profile) }) {
+                            Text("Add clones")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class MenuAction(val label: String, val enabled: Boolean = true, val run: () -> Unit)
+
+@Composable
+private fun ActionsMenu(description: String, actions: List<MenuAction>) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) { Icon(Icons.Filled.MoreVert, contentDescription = description) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            actions.forEach { action ->
+                DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled, onClick = {
+                    expanded = false
+                    action.run()
+                })
+            }
+        }
+    }
+}

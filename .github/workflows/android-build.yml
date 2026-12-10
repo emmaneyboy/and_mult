@@ -46,6 +46,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Test Android profile files and upgrade compatibility
+        run: gradle --no-daemon :app:testDebugUnitTest
       - name: Assemble and verify APK contents
         env:
           BUILD_RELEASE: ${{ inputs.release || false }}

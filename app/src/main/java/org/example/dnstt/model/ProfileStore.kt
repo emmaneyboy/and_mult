@@ -22,41 +22,24 @@ internal class ProfileStore(context: Context) {
         check(data.size > 1 + IV_SIZE && data[0] == 1.toByte())
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, data, 1, IV_SIZE))
-        val root = JSONObject(cipher.doFinal(data, 1 + IV_SIZE, data.size - 1 - IV_SIZE).decodeToString())
-        val profiles = root.getJSONArray("profiles")
-        val clones = root.getJSONArray("clones")
-        return TunnelConfiguration(
-            profiles = List(profiles.length()) { index ->
-                val item = profiles.getJSONObject(index)
-                TunnelProfile(
-                    id = item.getString("id"), name = item.getString("name"), host = item.getString("host"),
-                    sshUser = item.getString("user"), sshPassword = item.getString("password"),
-                    dnsttResolver = item.getString("resolver"), dnsttServerPublicKey = item.getString("dnsttKey"),
-                    weight = item.getInt("weight"), sshFingerprint = item.optString("fingerprint")
-                )
-            },
-            clones = List(clones.length()) { index ->
-                val item = clones.getJSONObject(index)
-                CloneInstance(id = item.getString("id"), profileId = item.getString("profile"),
-                    ordinal = item.getInt("ordinal"), weight = item.getInt("weight"))
-            }
-        )
+        val plaintext = cipher.doFinal(data, 1 + IV_SIZE, data.size - 1 - IV_SIZE).decodeToString()
+        return decodeConfiguration(JSONObject(plaintext))
     }
 
     fun save(config: TunnelConfiguration) {
         val profiles = JSONArray()
         config.profiles.forEach { profile ->
-            profiles.put(JSONObject().put("id", profile.id).put("name", profile.name)
-                .put("host", profile.host).put("user", profile.sshUser).put("password", profile.sshPassword)
-                .put("resolver", profile.dnsttResolver).put("dnsttKey", profile.dnsttServerPublicKey)
-                .put("weight", profile.weight).put("fingerprint", profile.sshFingerprint))
+            profiles.put(ProfileJson.encode(profile).put("id", profile.id)
+                .put("password", profile.sshPassword).put("fingerprint", profile.sshFingerprint))
         }
         val clones = JSONArray()
         config.clones.forEach { clone ->
             clones.put(JSONObject().put("id", clone.id).put("profile", clone.profileId)
-                .put("ordinal", clone.ordinal).put("weight", clone.weight))
+                .put("ordinal", clone.ordinal).put("weight", clone.weight).put("resolver", clone.resolver))
         }
-        val data = JSONObject().put("profiles", profiles).put("clones", clones).toString().encodeToByteArray()
+        val data = JSONObject().put("profiles", profiles).put("clones", clones)
+            .put("loadBalancing", config.loadBalancing.name).put("loggingEnabled", config.loggingEnabled)
+            .toString().encodeToByteArray()
         val cipher = Cipher.getInstance(CIPHER)
         cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
         check(cipher.iv.size == IV_SIZE)
@@ -85,4 +68,28 @@ internal class ProfileStore(context: Context) {
         const val CIPHER = "AES/GCM/NoPadding"
         const val IV_SIZE = 12
     }
+}
+
+internal fun decodeConfiguration(root: JSONObject): TunnelConfiguration {
+    val profileRecords = root.getJSONArray("profiles")
+    val profiles = List(profileRecords.length()) { index ->
+        val item = profileRecords.getJSONObject(index)
+        ProfileJson.decode(item).copy(id = item.getString("id"), sshPassword = item.getString("password"),
+            sshFingerprint = item.optString("fingerprint"))
+    }
+    val profileById = profiles.associateBy { it.id }
+    val clones = root.getJSONArray("clones")
+    return TunnelConfiguration(
+        profiles = profiles,
+        clones = List(clones.length()) { index ->
+            val item = clones.getJSONObject(index)
+            val profileId = item.getString("profile")
+            val resolver = item.optString("resolver").ifEmpty { profileById.getValue(profileId).dnsttResolvers.first() }
+            CloneInstance(id = item.getString("id"), profileId = profileId,
+                ordinal = item.getInt("ordinal"), weight = item.getInt("weight"), resolver = resolver)
+        },
+        loadBalancing = LoadBalancing.entries.firstOrNull { it.name == root.optString("loadBalancing") }
+            ?: LoadBalancing.ADAPTIVE,
+        loggingEnabled = root.optBoolean("loggingEnabled", true)
+    )
 }

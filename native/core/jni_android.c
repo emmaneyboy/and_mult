@@ -83,6 +83,12 @@ Java_org_example_dnstt_vpn_NativeCore_setWeight(JNIEnv *env, jobject self, jlong
     GoSetWeight(handle, weight);
 }
 
+JNIEXPORT void JNICALL
+Java_org_example_dnstt_vpn_NativeCore_setLoadBalancing(JNIEnv *env, jobject self, jint mode)
+{
+    GoSetLoadBalancing(mode);
+}
+
 JNIEXPORT jlongArray JNICALL
 Java_org_example_dnstt_vpn_NativeCore_cloneStats(JNIEnv *env, jobject self, jlong handle)
 {

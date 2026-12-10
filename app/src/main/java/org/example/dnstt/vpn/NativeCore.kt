@@ -14,12 +14,13 @@ internal object NativeCore {
     external fun addClone(weight: Int): Long
     external fun removeClone(handle: Long)
     external fun setWeight(handle: Long, weight: Int)
+    external fun setLoadBalancing(mode: Int)
     external fun cloneStats(handle: Long): LongArray?
 
     private external fun connectClone(handle: Long, ip: String, port: Int, config: ByteArray, vpn: VpnService): String
 
-    fun connect(handle: Long, profile: TunnelProfile, vpn: VpnService): String {
-        val resolver = UdpResolver.parse(profile.dnsttResolver)
+    fun connect(handle: Long, profile: TunnelProfile, endpoint: String, vpn: VpnService): String {
+        val resolver = UdpResolver.parse(endpoint)
         val payload = JSONObject()
             .put("host", profile.host)
             .put("dnsttKey", profile.dnsttServerPublicKey)

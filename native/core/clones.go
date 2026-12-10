@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-	"math/rand/v2"
 	"net"
 	"strings"
 	"sync"
@@ -29,12 +28,15 @@ type cloneConfig struct {
 }
 
 type clonePool struct {
-	mu     sync.Mutex
-	nextID int64
-	clones map[int64]*sshClone
+	mu       sync.Mutex
+	nextID   int64
+	clones   map[int64]*sshClone
+	mode     balanceMode
+	sequence uint64
 }
 
 type sshClone struct {
+	id          int64
 	ctx         context.Context
 	cancel      context.CancelFunc
 	client      *ssh.Client // published once, after authentication
@@ -43,6 +45,8 @@ type sshClone struct {
 	opening     int
 	latencyMs   float64
 	failureRate float64
+	credit      int
+	lastPicked  uint64
 }
 
 func (p *clonePool) add(weight int) int64 {
@@ -53,7 +57,7 @@ func (p *clonePool) add(weight int) int64 {
 	}
 	p.nextID++
 	ctx, cancel := context.WithCancel(context.Background())
-	p.clones[p.nextID] = &sshClone{ctx: ctx, cancel: cancel, weight: min(100, max(1, weight))}
+	p.clones[p.nextID] = &sshClone{id: p.nextID, ctx: ctx, cancel: cancel, weight: min(100, max(1, weight))}
 	return p.nextID
 }
 
@@ -63,14 +67,21 @@ func (p *clonePool) remove(id int64) {
 	if c := p.clones[id]; c != nil {
 		delete(p.clones, id)
 		c.cancel()
+		if c.client != nil && p.mode == balanceWeightedRoundRobin {
+			p.resetRoundRobin()
+		}
 	}
 }
 
 func (p *clonePool) setWeight(id int64, weight int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if c := p.clones[id]; c != nil {
-		c.weight = min(100, max(1, weight))
+	weight = min(100, max(1, weight))
+	if c := p.clones[id]; c != nil && c.weight != weight {
+		c.weight = weight
+		if p.mode == balanceWeightedRoundRobin {
+			p.resetRoundRobin()
+		}
 	}
 }
 
@@ -135,6 +146,9 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 	}
 	clone.client = client
 	clone.latencyMs = latency
+	if p.mode == balanceWeightedRoundRobin {
+		p.resetRoundRobin()
+	}
 	p.mu.Unlock()
 	go watchClone(clone, session, client)
 	return "ok"
@@ -225,31 +239,25 @@ func watchClone(clone *sshClone, session *dnsttSession, client *ssh.Client) {
 	}
 }
 
-func (c *sshClone) score() float64 {
-	return float64(c.weight) * max(0.05, 1-c.failureRate) / (max(1, c.latencyMs) * float64(1+c.active))
-}
-
 func (p *clonePool) reserve(excluded map[*sshClone]bool) *sshClone {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var selected *sshClone
-	var total float64
+	eligible := make([]*sshClone, 0, len(p.clones))
 	for _, candidate := range p.clones {
 		if candidate.client == nil || candidate.ctx.Err() != nil || candidate.active >= maxCloneFlows ||
 			candidate.opening >= maxPendingOpens || excluded[candidate] {
 			continue
 		}
-		// Weighted sampling gives every live clone a share, including when traffic is sparse.
-		weight := candidate.score()
-		total += weight
-		if selected == nil || rand.Float64()*total < weight {
-			selected = candidate
-		}
+		eligible = append(eligible, candidate)
 	}
-	if selected != nil {
-		selected.active++
-		selected.opening++
+	if len(eligible) == 0 {
+		return nil
 	}
+	selected := p.pick(eligible)
+	p.sequence++
+	selected.lastPicked = p.sequence
+	selected.active++
+	selected.opening++
 	return selected
 }
 

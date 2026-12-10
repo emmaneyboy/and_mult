@@ -13,15 +13,16 @@ data class TunnelProfile(
     val sshUser: String,
     val sshPassword: String,
     val dnsttServerPublicKey: String,
-    val dnsttResolver: String,
+    val dnsttResolvers: List<String>,
     val weight: Int = 1,
-    val sshFingerprint: String = ""
+    val sshFingerprint: String = "",
+    val resolverAssignment: ResolverAssignment = ResolverAssignment.EVEN
 ) {
     val identity: Pair<String, String> get() = host to dnsttServerPublicKey
 
     override fun toString(): String = "TunnelProfile(id=$id)"
 
-    fun validated(): TunnelProfile {
+    fun validated(requirePassword: Boolean = true): TunnelProfile {
         val name = name.trim()
         require(name.length in 1..64) { "Enter a profile name (1–64 characters)." }
         val domain = try {
@@ -34,13 +35,27 @@ data class TunnelProfile(
         }
         val username = sshUser.trim()
         require(username.length in 1..128) { "Enter the SSH username (1–128 characters)." }
-        require(sshPassword.length in 1..1024) { "Enter the SSH password (1–1024 characters)." }
+        require(sshPassword.length <= 1024 && (!requirePassword || sshPassword.isNotEmpty())) {
+            "Enter the SSH password (1–1024 characters)."
+        }
         val key = dnsttServerPublicKey.trim().lowercase(Locale.ROOT)
         require(key.matches(Regex("[0-9a-f]{64}"))) { "Paste the DNSTT public key (64 hex characters)." }
         require(weight in 1..100) { "Weight must be between 1 and 100." }
+        require(dnsttResolvers.isNotEmpty()) { "Enter at least one UDP resolver IP." }
         return copy(name = name, host = domain, sshUser = username, dnsttServerPublicKey = key,
-            dnsttResolver = UdpResolver.parse(dnsttResolver).toString())
+            dnsttResolvers = dnsttResolvers.map { UdpResolver.parse(it).toString() }.distinct())
     }
+}
+
+enum class ResolverAssignment(val label: String) {
+    EVEN("Even distribution"), RANDOM("Random")
+}
+
+enum class LoadBalancing(val nativeValue: Int, val label: String, val description: String) {
+    ADAPTIVE(0, "Adaptive", "Uses weights, active connections, latency and recent transport failures."),
+    WEIGHTED_LEAST_CONNECTIONS(1, "Weighted least connections", "Favors the clone with the lightest load relative to its weight."),
+    WEIGHTED_ROUND_ROBIN(2, "Weighted round robin", "Distributes new connections in a cycle proportional to each clone's weight."),
+    LOWEST_LATENCY(3, "Lowest latency", "Favors fast channel opens and penalizes recent transport failures.")
 }
 
 data class UdpResolver(val ip: String, val port: Int) {
@@ -73,7 +88,8 @@ data class CloneInstance(
     val id: String = UUID.randomUUID().toString(),
     val profileId: String,
     val ordinal: Int,
-    val weight: Int
+    val weight: Int,
+    val resolver: String
 )
 
 data class PendingHostKey(val fingerprint: String, val identity: Pair<String, String>)
@@ -84,14 +100,21 @@ data class CloneRuntime(
     val failurePermille: Long = 0,
     val activeConnections: Long = 0,
     val detail: String? = null,
-    val pendingHostKey: PendingHostKey? = null
+    val pendingHostKey: PendingHostKey? = null,
+    val resolver: String? = null
 )
 
 data class TunnelConfiguration(
     val profiles: List<TunnelProfile> = emptyList(),
-    val clones: List<CloneInstance> = emptyList()
+    val clones: List<CloneInstance> = emptyList(),
+    val loadBalancing: LoadBalancing = LoadBalancing.ADAPTIVE,
+    val loggingEnabled: Boolean = true
 )
 
 enum class VpnState { OFF, WAITING, CONNECTED, NO_CLONES, STOPPING }
 
 data class VpnStatus(val state: VpnState = VpnState.OFF, val detail: String? = null)
+
+enum class LogLevel(val label: String) { INFO("Info"), WARNING("Warning"), ERROR("Error") }
+
+data class LogEntry(val id: Long, val timeMillis: Long, val level: LogLevel, val message: String)

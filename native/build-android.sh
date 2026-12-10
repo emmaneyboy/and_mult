@@ -43,7 +43,7 @@ for library in "$abi_dir/libdnstt_core.so" "$abi_dir/libhev-socks5-tunnel.so"; d
     done
 done
 "$toolchain/llvm-nm" --dynamic --defined-only "$abi_dir/libdnstt_core.so" > "$work/dnstt-symbols"
-for method in startProxy proxyRunning stopProxy addClone removeClone setWeight cloneStats connectClone; do
+for method in startProxy proxyRunning stopProxy addClone removeClone setWeight setLoadBalancing cloneStats connectClone; do
     grep -q " Java_org_example_dnstt_vpn_NativeCore_${method}$" "$work/dnstt-symbols"
 done
 "$toolchain/llvm-nm" --dynamic --defined-only "$abi_dir/libhev-socks5-tunnel.so" > "$work/hev-symbols"

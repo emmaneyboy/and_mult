@@ -4,6 +4,8 @@ import android.app.PendingIntent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import hev.htproxy.TProxyService
+import org.example.dnstt.R
+import org.example.dnstt.model.TrafficBytes
 import java.io.Closeable
 import java.io.File
 
@@ -14,6 +16,12 @@ internal class TunnelBridge private constructor(
     private var closed = false
 
     val running: Boolean get() = TProxyService.TProxyIsRunning()
+
+    fun traffic(): TrafficBytes {
+        // hev counts packets read from the TUN as TX and packets written back as RX.
+        val stats = TProxyService.TProxyGetStats()
+        return TrafficBytes(uploaded = stats[1], downloaded = stats[3])
+    }
 
     @Synchronized
     override fun close() {
@@ -55,7 +63,7 @@ internal class TunnelBridge private constructor(
                       log-level: error
                 """.trimIndent() + "\n")
                 val descriptor = requireNotNull(vpn.Builder()
-                    .setSession("DNSTT Android")
+                    .setSession(vpn.getString(R.string.app_name))
                     .setConfigureIntent(app)
                     .setMtu(MTU)
                     .addAddress("10.77.0.1", 32)

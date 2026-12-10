@@ -1,4 +1,4 @@
-# DNSTT Android
+# nzdnstt
 
 An Android VPN for independent DNSTT-over-UDP + SSH clones. Targets `arm64-v8a` phones and tablets on Android 8.0 (API 26) or later.
 
@@ -14,18 +14,28 @@ Android apps → VpnService TUN → hev-socks5-tunnel → SOCKS5 127.0.0.1:10808
 1. Upload or push the source tree, including `.github/workflows/`, to GitHub. Pushing to `main` or `master` starts **Android CI**. You can also select **Actions → Android CI → Run workflow** on the default branch.
 2. Open the completed run and download the **`dnstt-android-debug-arm64`** artifact. Extract and install `app-debug.apk` on an ARM64 Android device. The workflow builds and includes both native libraries; no local build or Windows drivers are required.
 
-For a distributable APK, set repository Actions secrets `ANDROID_KEYSTORE_BASE64` (base64 of the signing keystore file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Push a `v*` tag, such as `v0.1.0`, to publish the signed `dnstt-android-arm64.apk` under **Releases**. Keep the same release signing key for updates and increment `versionCode` in `app/build.gradle.kts`. Debug APKs signed on different runners may require a fresh install, which removes the existing app's saved profiles.
+For a distributable APK, set repository Actions secrets `ANDROID_KEYSTORE_BASE64` (base64 of the signing keystore file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Push a `v*` tag, such as `v0.2.0`, to publish the signed `dnstt-android-arm64.apk` under **Releases**. The app ID is unchanged; install an APK signed with the same key to retain your saved profiles and clones. Debug APKs signed with different keys may require a fresh install.
 
 ## Connect and manage clones
 
-1. Create a profile with a **UDP resolver IP** (IPv4 or IPv6, port 53 by default), the **DNSTT tunnel domain** such as `t.example.com`, its **64-character hex public key** from `server.pub`, and your **SSH username and password**. For a custom port use `8.8.8.8:53` or `[2001:4860:4860::8888]:53` format. The DNSTT server must forward to the SSH server; the SSH account must allow TCP forwarding, including TCP access to `1.1.1.1:53` for the VPN's DNS relay.
-2. Choose **Add clones**, enter how many to create, and use **Connect VPN (all clones)** or **Start** on a single clone. Grant Android VPN permission. On first use, choose **Verify key** on a clone, compare the displayed SSH fingerprint with your provider, and trust it. The app then resumes clones waiting for that profile's key. The fingerprint verifies the server; your password logs in. Standard DNSTT also needs its own public key, even when logging into SSH with a password.
-3. Use a clone's **Stop**, **Restart**, **Duplicate**, **Weight**, or **Delete** controls while other clones continue to run. **Start clones** on a profile starts its saved clones without restarting any already running. You can keep up to 32 clones across profiles. Changes to connection settings apply on the next start or reconnect; clone weight updates apply immediately. Profiles and clone definitions are encrypted on the device and can be reused after restarting the app.
+1. In **Profiles**, create a profile with one or more **UDP resolver IPs**, the **DNSTT tunnel domain** such as `t.example.com`, its **64-character hex public key** from `server.pub`, and your **SSH username and password**. Separate resolvers with commas or newlines; port 53 is the default. Custom ports use `8.8.8.8:53` or `[2001:4860:4860::8888]:53` format. The DNSTT server must forward to SSH, which must allow TCP forwarding, including TCP access to `1.1.1.1:53` for Android DNS.
+2. Choose **Add clones**, then **Connect VPN** on the overview or **Start** on one clone. The overview starts all clones whose profiles have passwords. Grant Android VPN permission. On first use, choose **Verify key** on a clone and compare the displayed SSH fingerprint with your provider. After you trust it, the app resumes clones waiting for that profile's key. The fingerprint verifies the SSH server; your password logs in.
+3. In **Clones**, use **Select clones** to start, stop, restart, or delete several clones at once. The profile filter scopes **Select all shown**. The menu on each clone offers **Restart**, **Duplicate**, **Change weight**, and **Delete clone**. Up to 32 clones can be saved across profiles.
 
-Each new TCP flow is assigned to a live clone using its configured weight, channel-open latency, active flow count, and recent transport failures. The balancer can try another clone when a new connection fails. Established TCP streams are tied to their original clone. If the VPN is established and all clones stop, traffic stays paused until a clone starts or you disconnect the VPN.
+### Resolver assignment and load balancing
+
+**Even distribution** assigns new clones to the least-used resolver in their profile. **Random** picks a resolver independently for each clone. Assignments are saved with the clones. Editing the pool or choosing **Reassign resolvers** updates assignments for the next connection; active tunnels keep their current resolver. Existing profiles with one resolver keep using it after the upgrade.
+
+Change modes under **Overview → Load balancing**. The options are **Adaptive**, **Weighted least connections**, **Weighted round robin**, and **Lowest latency**. Mode changes affect new connections immediately. The balancer can try another live clone when a connection fails. If the VPN is established and all clones stop, traffic stays paused until a clone starts or you disconnect.
+
+### Profile files, logs, and traffic
+
+- **Profiles → Import / Export all**, or **Export profile** from a profile's menu, opens Android's file picker. Profile JSON contains connection settings, the resolver pool, its assignment policy, and the default weight. SSH passwords and trusted SSH fingerprints stay on the device. Imports create new profiles; add their passwords before connecting. Saved profiles and clone definitions are encrypted on-device.
+- **Logs** shows the latest 250 connection and management events while the app process is running. **Capture activity** disables new entries, and **Clear logs** removes existing ones. Logs exclude credentials, keys, and traffic destinations.
+- **Overview → Traffic** shows download and upload totals for the current or most recent session and for all sessions combined. It counts bytes at the Android VPN interface and saves totals periodically and on disconnect.
 
 ## Traffic support and verification
 
 - The VPN captures IPv4 and IPv6 app traffic and forwards TCP through SSH. Android DNS sent to the VPN's DNS address is relayed as TCP through SSH. The outer DNSTT transport uses only UDP. Other app UDP traffic (including QUIC) is unsupported.
-- CI exercises SSH host verification, TCP forwarding, clone isolation, failover, DNS relay, and cancellation against an upstream DNSTT server and a local SSH test server. It also verifies that both native libraries are packaged in the APK. Confirm Android VPN routing and reconnect behavior on an ARM64 device with your DNSTT-to-SSH server.
+- CI tests profile-file contents, migration from single-resolver profiles, and load-balancing selection. It also exercises SSH verification, TCP forwarding, clone isolation, failover, DNS relay, and cancellation against an upstream DNSTT server and a local SSH test server, and verifies that both native libraries are packaged in the APK.
 - [Native dependencies and build details](native/README.md).

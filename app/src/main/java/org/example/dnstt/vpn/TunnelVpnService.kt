@@ -20,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.example.dnstt.MainActivity
+import org.example.dnstt.R
 import org.example.dnstt.TunnelApplication
 import org.example.dnstt.model.CloneRuntime
 import org.example.dnstt.model.CloneState
@@ -81,7 +82,8 @@ class TunnelVpnService : VpnService() {
     private fun startProxy(): Boolean {
         if (foreground) return proxyPassword != null
         val status = VpnStatus(VpnState.WAITING)
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "DNSTT VPN", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.vpn_channel),
+            NotificationManager.IMPORTANCE_LOW))
         startForeground(NOTIFICATION, notification(status))
         foreground = true
         manager.setVpn(status)
@@ -103,6 +105,8 @@ class TunnelVpnService : VpnService() {
         scope.launch {
             while (isActive && !stopping) {
                 delay(1000)
+                if (stopping) break
+                sampleTraffic()
                 if (!NativeCore.proxyRunning() || (bridgeReady && bridge?.running != true)) {
                     stopVpn("The VPN data path stopped unexpectedly. Connect to try again.")
                 }
@@ -113,6 +117,7 @@ class TunnelVpnService : VpnService() {
 
     private fun applyConfiguration(config: TunnelConfiguration) {
         if (stopping) return
+        NativeCore.setLoadBalancing(config.loadBalancing.nativeValue)
         val ids = config.clones.map { it.id }.toSet()
         workers.keys.filterNot { it in ids }.forEach(::stopClone)
         for (clone in config.clones) {
@@ -149,11 +154,17 @@ class TunnelVpnService : VpnService() {
             val config = manager.configuration.value ?: return
             val clone = config.clones.firstOrNull { it.id == id } ?: return
             val profile = config.profiles.firstOrNull { it.id == clone.profileId } ?: return
+            if (profile.sshPassword.isEmpty()) {
+                publish(id, CloneRuntime(CloneState.FAILED, detail = "Add the SSH password in Profiles to connect."))
+                return
+            }
             val handle = NativeCore.addClone(clone.weight)
             worker.handle = handle
-            if (retries == 0) publish(id, CloneRuntime(CloneState.STARTING))
+            val connecting = if (retries == 0) CloneRuntime(CloneState.STARTING) else manager.runtime.value[id]
+                ?: CloneRuntime(CloneState.RECONNECTING)
+            publish(id, connecting.copy(resolver = clone.resolver))
             var status = try {
-                withContext(Dispatchers.IO) { NativeCore.connect(handle, profile, this@TunnelVpnService) }
+                withContext(Dispatchers.IO) { NativeCore.connect(handle, profile, clone.resolver, this@TunnelVpnService) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -166,7 +177,7 @@ class TunnelVpnService : VpnService() {
                 while (!stopping) {
                     val stats = NativeCore.cloneStats(handle) ?: break
                     publish(id, CloneRuntime(CloneState.RUNNING, latencyMs = stats[0],
-                        activeConnections = stats[1], failurePermille = stats[2]))
+                        activeConnections = stats[1], failurePermille = stats[2], resolver = clone.resolver))
                     if (SystemClock.elapsedRealtime() - connectedAt >= 60_000) retries = 0
                     delay(1000)
                 }
@@ -177,16 +188,16 @@ class TunnelVpnService : VpnService() {
                 val key = PendingHostKey(status.removePrefix("trust:"), profile.identity)
                 val latest = manager.configuration.value?.profiles?.firstOrNull { it.id == profile.id }
                 if (latest != null && latest.identity == key.identity && latest.sshFingerprint == key.fingerprint) continue
-                publish(id, CloneRuntime(CloneState.NEEDS_TRUST, pendingHostKey = key))
+                publish(id, CloneRuntime(CloneState.NEEDS_TRUST, pendingHostKey = key, resolver = clone.resolver))
                 return
             }
             val message = failureDetail(status)
             if (!wasConnected || retries == 3 || status !in setOf("resolver", "dnstt", "ssh", "down")) {
-                publish(id, CloneRuntime(CloneState.FAILED, detail = message))
+                publish(id, CloneRuntime(CloneState.FAILED, detail = message, resolver = clone.resolver))
                 return
             }
             retries++
-            publish(id, CloneRuntime(CloneState.RECONNECTING, detail = "$message Retrying ($retries/3)."))
+            publish(id, CloneRuntime(CloneState.RECONNECTING, detail = "$message Retrying ($retries/3).", resolver = clone.resolver))
             delay(1500L shl (retries - 1))
         }
     }
@@ -240,7 +251,9 @@ class TunnelVpnService : VpnService() {
                 delay(300)
                 if (!stopping) {
                     if (opened.running) {
+                        manager.traffic.beginSession()
                         bridgeReady = true
+                        sampleTraffic()
                         updateVpn()
                     } else {
                         stopVpn("The native TUN worker did not start.")
@@ -264,6 +277,7 @@ class TunnelVpnService : VpnService() {
         }
         stopping = true
         show(VpnStatus(VpnState.STOPPING))
+        finishTraffic()
         workers.keys.toList().forEach(::stopClone)
         val closing = bridge
         scope.launch {
@@ -283,12 +297,22 @@ class TunnelVpnService : VpnService() {
         proxyPassword = null
     }
 
+    private fun sampleTraffic() {
+        bridge?.takeIf { bridgeReady && it.running }?.let { manager.traffic.sample(it.traffic()) }
+    }
+
+    private fun finishTraffic() {
+        sampleTraffic()
+        manager.traffic.endSession()
+    }
+
     override fun onRevoke() {
         scope.launch { stopVpn("Android VPN permission was revoked.") }
     }
 
     override fun onDestroy() {
         scope.cancel()
+        finishTraffic()
         workers.keys.toList().forEach(::stopClone)
         runCatching { bridge?.close() }
         releaseProxy()
@@ -317,7 +341,7 @@ class TunnelVpnService : VpnService() {
             else -> "Waiting for an authenticated clone"
         }
         return Notification.Builder(this, CHANNEL)
-            .setContentTitle("DNSTT Android")
+            .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setContentIntent(openApp())
             .setSmallIcon(android.R.drawable.ic_lock_lock)

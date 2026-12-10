@@ -69,14 +69,16 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	request := append([]byte{5, socksConnect, 0, 3, 12}, []byte("echo.example")...)
 	request = binary.BigEndian.AppendUint16(request, 443)
 	retained := socksRequest(t, proxy, request, 0)
+	pool.setMode(balanceWeightedLeastConnections)
 	second := start(config, "ok")
 	pool.remove(second)
 	if pool.stats(first) == nil {
 		t.Fatal("stopping one clone stopped the other")
 	}
-	checkEcho(t, retained, []byte("connection survives stopping its neighbor"))
+	checkEcho(t, retained, []byte("connection survives switching modes and stopping its neighbor"))
 
 	third := start(config, "ok")
+	pool.setMode(balanceWeightedRoundRobin)
 	// Force the SSH server to deny the first channel open for this destination.
 	// A successful reply requires the balancer to try the other live clone.
 	failover := append([]byte{5, socksConnect, 0, 3, 16}, []byte("failover.example")...)

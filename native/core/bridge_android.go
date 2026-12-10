@@ -70,6 +70,11 @@ func GoSetWeight(handle C.int64_t, weight C.int) {
 	androidClones.setWeight(int64(handle), int(weight))
 }
 
+//export GoSetLoadBalancing
+func GoSetLoadBalancing(mode C.int) {
+	androidClones.setMode(balanceMode(mode))
+}
+
 //export GoCloneStats
 func GoCloneStats(handle C.int64_t, result *C.int64_t) C.int {
 	values := androidClones.stats(int64(handle))

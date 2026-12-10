@@ -1,0 +1,343 @@
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"math/rand/v2"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	cloneHandshakeTimeout = 50 * time.Second
+	channelOpenTimeout    = 15 * time.Second
+	maxPendingOpens       = 16
+	maxCloneFlows         = 192
+)
+
+type cloneConfig struct {
+	Host        string `json:"host"`
+	DNSTTKey    string `json:"dnsttKey"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type clonePool struct {
+	mu     sync.Mutex
+	nextID int64
+	clones map[int64]*sshClone
+}
+
+type sshClone struct {
+	ctx         context.Context
+	cancel      context.CancelFunc
+	client      *ssh.Client // published once, after authentication
+	weight      int
+	active      int
+	opening     int
+	latencyMs   float64
+	failureRate float64
+}
+
+func (p *clonePool) add(weight int) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.clones == nil {
+		p.clones = make(map[int64]*sshClone)
+	}
+	p.nextID++
+	ctx, cancel := context.WithCancel(context.Background())
+	p.clones[p.nextID] = &sshClone{ctx: ctx, cancel: cancel, weight: min(100, max(1, weight))}
+	return p.nextID
+}
+
+func (p *clonePool) remove(id int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.clones[id]; c != nil {
+		delete(p.clones, id)
+		c.cancel()
+	}
+}
+
+func (p *clonePool) setWeight(id int64, weight int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.clones[id]; c != nil {
+		c.weight = min(100, max(1, weight))
+	}
+}
+
+func (p *clonePool) stats(id int64) []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := p.clones[id]
+	if c == nil || c.client == nil || c.ctx.Err() != nil {
+		return nil
+	}
+	return []int64{int64(c.latencyMs), int64(c.active), int64(c.failureRate * 1000)}
+}
+
+// connect takes ownership of the connected UDP socket, including on failure.
+// Results are fixed diagnostic codes; SSH server messages and secrets stay out of the UI and logs.
+func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) string {
+	p.mu.Lock()
+	clone := p.clones[id]
+	p.mu.Unlock()
+	if clone == nil || clone.ctx.Err() != nil {
+		udp.Close()
+		return "stopped"
+	}
+	ctx, cancel := context.WithTimeout(clone.ctx, cloneHandshakeTimeout)
+	defer cancel()
+	session, err := openDNSTT(ctx, udp, config.Host, config.DNSTTKey)
+	if errors.Is(err, errDNSTTConfig) {
+		return "config"
+	}
+	if err != nil {
+		return "dnstt"
+	}
+	stopAbort := context.AfterFunc(ctx, session.abort)
+	defer stopAbort()
+	client, err := openSSH(session, config)
+	if err != nil {
+		session.close()
+		return sshStatus(err)
+	}
+	// Confirm that the SSH account can forward to Android's DNS relay before
+	// admitting the clone to the pool or establishing the Android TUN.
+	started := time.Now()
+	probeCtx, cancelProbe := context.WithTimeout(ctx, channelOpenTimeout)
+	probe, err := client.DialContext(probeCtx, "tcp", remoteDNS)
+	cancelProbe()
+	if err != nil {
+		session.close()
+		var denied *ssh.OpenChannelError
+		if errors.As(err, &denied) {
+			return "forward"
+		}
+		return "ssh"
+	}
+	latency := float64(max(1, time.Since(started).Milliseconds()))
+	probe.Close()
+
+	p.mu.Lock()
+	if p.clones[id] != clone || ctx.Err() != nil || !stopAbort() {
+		p.mu.Unlock()
+		session.close()
+		return "ssh"
+	}
+	clone.client = client
+	clone.latencyMs = latency
+	p.mu.Unlock()
+	go watchClone(clone, session, client)
+	return "ok"
+}
+
+type hostKeyError struct {
+	fingerprint string
+	changed     bool
+}
+
+func (e *hostKeyError) Error() string { return "SSH host key is not trusted" }
+
+func openSSH(session *dnsttSession, config cloneConfig) (*ssh.Client, error) {
+	stream, err := session.mux.OpenStream()
+	if err != nil {
+		return nil, err
+	}
+	pinned := config.Fingerprint
+	algorithms := ssh.SupportedAlgorithms()
+	sshConfig := &ssh.ClientConfig{
+		Config: ssh.Config{
+			KeyExchanges: algorithms.KeyExchanges,
+			Ciphers:      algorithms.Ciphers,
+			MACs:         algorithms.MACs,
+		},
+		User:              config.Username,
+		Auth:              []ssh.AuthMethod{ssh.Password(config.Password)},
+		HostKeyAlgorithms: algorithms.HostKeys,
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fingerprint := ssh.FingerprintSHA256(key)
+			if subtle.ConstantTimeCompare([]byte(pinned), []byte(fingerprint)) != 1 {
+				return &hostKeyError{fingerprint: fingerprint, changed: pinned != ""}
+			}
+			return nil
+		},
+	}
+	conn, channels, requests, err := ssh.NewClientConn(stream, config.Host, sshConfig)
+	if err != nil {
+		return nil, err
+	}
+	return ssh.NewClient(conn, channels, requests), nil
+}
+
+func sshStatus(err error) string {
+	var untrusted *hostKeyError
+	if errors.As(err, &untrusted) {
+		if untrusted.changed {
+			return "changed"
+		}
+		return "trust:" + untrusted.fingerprint
+	}
+	var unsupported *ssh.AlgorithmNegotiationError
+	if errors.As(err, &unsupported) {
+		return "algorithms"
+	}
+	if strings.Contains(err.Error(), "ssh: unable to authenticate") {
+		return "auth"
+	}
+	return "ssh"
+}
+
+func watchClone(clone *sshClone, session *dnsttSession, client *ssh.Client) {
+	defer session.close()
+	defer clone.cancel()
+	stopAbort := context.AfterFunc(clone.ctx, session.abort)
+	defer stopAbort()
+	closed := make(chan struct{})
+	go func() {
+		client.Wait()
+		close(closed)
+	}()
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+	for {
+		select {
+		case <-closed:
+			return
+		case <-clone.ctx.Done():
+			return
+		case <-keepalive.C:
+			timeout := time.AfterFunc(20*time.Second, session.abort)
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+			// Even a negative reply establishes that the SSH connection is alive.
+			if !timeout.Stop() || err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (c *sshClone) score() float64 {
+	return float64(c.weight) * max(0.05, 1-c.failureRate) / (max(1, c.latencyMs) * float64(1+c.active))
+}
+
+func (p *clonePool) reserve(excluded map[*sshClone]bool) *sshClone {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var selected *sshClone
+	var total float64
+	for _, candidate := range p.clones {
+		if candidate.client == nil || candidate.ctx.Err() != nil || candidate.active >= maxCloneFlows ||
+			candidate.opening >= maxPendingOpens || excluded[candidate] {
+			continue
+		}
+		// Weighted sampling gives every live clone a share, including when traffic is sparse.
+		weight := candidate.score()
+		total += weight
+		if selected == nil || rand.Float64()*total < weight {
+			selected = candidate
+		}
+	}
+	if selected != nil {
+		selected.active++
+		selected.opening++
+	}
+	return selected
+}
+
+type upstream struct {
+	net.Conn
+	clone   *sshClone
+	release func()
+}
+
+func (u *upstream) CloseWrite() error {
+	return u.Conn.(interface{ CloseWrite() error }).CloseWrite()
+}
+
+func (p *clonePool) dial(ctx context.Context, destination string) (*upstream, error) {
+	tried := make(map[*sshClone]bool, 3)
+	lastErr := errors.New("no healthy SSH clone")
+	for len(tried) < 3 && ctx.Err() == nil {
+		clone := p.reserve(tried)
+		if clone == nil {
+			break
+		}
+		tried[clone] = true
+		started := time.Now()
+		attempt, cancel := context.WithTimeout(ctx, channelOpenTimeout)
+		conn, err := p.open(attempt, clone, destination)
+		cancel()
+		p.recordOutcome(clone, time.Since(started), err, ctx.Err() == nil)
+		if err == nil {
+			var released sync.Once
+			return &upstream{Conn: conn, clone: clone, release: func() { released.Do(func() { p.release(clone) }) }}, nil
+		}
+		p.release(clone)
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (p *clonePool) open(ctx context.Context, clone *sshClone, destination string) (net.Conn, error) {
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	completed := make(chan result)
+	// SSH has no per-channel cancellation packet before OPEN is answered. Keep
+	// the pending slot charged until the server answers or this SSH session ends.
+	go func() {
+		conn, err := clone.client.Dial("tcp", destination)
+		p.mu.Lock()
+		clone.opening--
+		p.mu.Unlock()
+		select {
+		case completed <- result{conn, err}:
+		case <-ctx.Done():
+			if conn != nil {
+				conn.Close()
+			}
+		case <-clone.ctx.Done():
+			if conn != nil {
+				conn.Close()
+			}
+		}
+	}()
+	select {
+	case r := <-completed:
+		return r.conn, r.err
+	case <-clone.ctx.Done():
+		return nil, clone.ctx.Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (p *clonePool) release(clone *sshClone) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	clone.active--
+}
+
+func (p *clonePool) recordOutcome(clone *sshClone, elapsed time.Duration, err error, penalize bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		clone.latencyMs = 0.8*clone.latencyMs + 0.2*float64(max(1, elapsed.Milliseconds()))
+		clone.failureRate *= 0.8
+		return
+	}
+	var destinationError *ssh.OpenChannelError
+	if penalize && !errors.As(err, &destinationError) {
+		clone.failureRate = 0.8*clone.failureRate + 0.2
+	}
+}

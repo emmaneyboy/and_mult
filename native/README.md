@@ -1,26 +1,8 @@
-# Native integration (required before a functional release)
+# Native components
 
-This repository intentionally does not bundle unverified or unaudited native
-executables. The Kotlin app contains explicit adapter boundaries, not fake
-successful tunnel states.
+`build-android.sh` runs in [Android CI](../.github/workflows/android-build.yml). It writes the ARM64 native libraries and license notices under `app/build/generated/native/`, which Gradle includes in the APK.
 
-## Required native deliverables
+- **`libdnstt_core.so`** builds from `core/` using Go and the Android NDK. Each clone uses a separately protected UDP socket, DNSTT client ID and KCP/Noise/smux session, and password-authenticated SSH connection. The DNSTT framing follows [upstream DNSTT](https://www.bamsoftware.com/software/dnstt/), CC0-1.0. `core/go.mod` and `core/go.sum` pin and checksum Go dependencies, including DNSTT `v1.20260501.0`.
+- **`libhev-socks5-tunnel.so`** builds from [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) `2.21.0` (commit `74a76b9eca60f34b72f333f8664d353a0c9adf20`) and its pinned submodules. Its JNI worker borrows the Android VPN descriptor and uses an authenticated SOCKS5 listener on loopback. The generated SOCKS credential is separate from all profile credentials.
 
-1. Build a DNSTT client for Android `arm64-v8a` using the upstream DNSTT source
-   and its documented client CLI. Pin an immutable upstream commit and verify
-   checksums/signatures in CI.
-2. Build `hev-socks5-tunnel` for Android `arm64-v8a` using its upstream Android
-   build instructions / JNI interface. Integrate the resulting `.so` under
-   `app/src/main/jniLibs/arm64-v8a/`.
-3. Implement an SSH client adapter with password authentication, strict host
-   key verification (TOFU/pinned fingerprint), and one isolated dynamic
-   forward per clone. Never disable host-key checking globally.
-4. Implement a supervisor that owns each child process, stdout/stderr, exit
-   code, restart backoff, and termination. Do not share process handles.
-5. Bridge `VpnService`'s TUN file descriptor to hev's JNI API and route its
-   SOCKS5 upstream to `127.0.0.1:10808`.
-6. Add integration tests on a real ARM64 Android device/emulator with a
-   controlled DNSTT + SSH server.
-
-The DNSTT server public key is separate from SSH user/password credentials.
-The DNSTT key remains mandatory for authenticating the DNSTT server.
+The build checks 16 KiB ELF segment alignment and required JNI symbols. The test server and its temporary keys are used only on the GitHub runner; the APK contains the client and the TUN bridge.

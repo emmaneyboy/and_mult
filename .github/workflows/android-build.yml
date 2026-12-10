@@ -1,15 +1,37 @@
 name: Android CI
+
 on:
   push:
-    branches: [ main, master ]
+    branches: [main, master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: native/core/go.sum
+      - name: Test against upstream DNSTT and a local SSH server
+        working-directory: native/core
+        run: |
+          go mod download
+          GOBIN="$RUNNER_TEMP" go install www.bamsoftware.com/git/dnstt.git/dnstt-server@v1.20260501.0
+          DNSTT_SERVER="$RUNNER_TEMP/dnstt-server" go test -mod=readonly -v -timeout=4m ./...
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -17,15 +39,39 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Install Android SDK packages
+      - name: Install Android SDK, build tools and NDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-      - name: Run unit tests
-        run: gradle testDebugUnitTest
-      - name: Assemble debug APK
-        run: gradle assembleDebug
+      - name: Build both native libraries from source
+        run: bash native/build-android.sh
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Assemble and verify APK contents
+        env:
+          BUILD_RELEASE: ${{ inputs.release || false }}
+        run: |
+          if [[ "$BUILD_RELEASE" == true ]]; then
+            gradle --no-daemon :app:assembleRelease
+            apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          else
+            gradle --no-daemon :app:assembleDebug
+            apk=app/build/outputs/apk/debug/app-debug.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-contents"
+          grep -Fx 'lib/arm64-v8a/libdnstt_core.so' "$RUNNER_TEMP/apk-contents"
+          grep -Fx 'lib/arm64-v8a/libhev-socks5-tunnel.so' "$RUNNER_TEMP/apk-contents"
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.release }}
         with:
           name: dnstt-android-debug-arm64
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.release }}
+        with:
+          name: dnstt-android-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1

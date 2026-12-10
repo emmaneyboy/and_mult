@@ -1,0 +1,77 @@
+package org.example.dnstt.vpn
+
+import android.app.PendingIntent
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import hev.htproxy.TProxyService
+import java.io.Closeable
+import java.io.File
+
+internal class TunnelBridge private constructor(
+    private val tun: ParcelFileDescriptor,
+    private val config: File
+) : Closeable {
+    private var closed = false
+
+    val running: Boolean get() = TProxyService.TProxyIsRunning()
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            // hev borrows the descriptor. Join its worker before closing the TUN.
+            TProxyService.TProxyStopService()
+        } finally {
+            try { tun.close() } finally { config.delete() }
+        }
+    }
+
+    companion object {
+        private const val MTU = 1500
+        private const val DNS = "10.77.0.2" // Handled by the local SOCKS5 DNS relay.
+
+        fun start(vpn: VpnService, password: String, app: PendingIntent): TunnelBridge {
+            check(!TProxyService.TProxyIsRunning()) { "TUN worker is already running" }
+            val config = File.createTempFile("hev-", ".yml", vpn.cacheDir)
+            var tun: ParcelFileDescriptor? = null
+            try {
+                config.writeText("""
+                    tunnel:
+                      mtu: $MTU
+                      offload:
+                        tso: false
+                        uso: false
+                        jumbo: false
+                    socks5:
+                      address: 127.0.0.1
+                      port: 10808
+                      username: dnstt
+                      password: '$password'
+                      udp: tcp
+                    misc:
+                      max-session-count: 128
+                      udp-new-timeout: 23000
+                      log-level: error
+                """.trimIndent() + "\n")
+                val descriptor = requireNotNull(vpn.Builder()
+                    .setSession("DNSTT Android")
+                    .setConfigureIntent(app)
+                    .setMtu(MTU)
+                    .addAddress("10.77.0.1", 32)
+                    .addAddress("fd77:77::1", 128)
+                    .addRoute("0.0.0.0", 0)
+                    .addRoute("::", 0)
+                    .addDnsServer(DNS)
+                    .establish()) { "VPN permission was revoked" }
+                tun = descriptor
+                check(TProxyService.TProxyStartService(config.absolutePath, descriptor.fd)) { "Could not start TUN worker" }
+                return TunnelBridge(descriptor, config)
+            } catch (error: Throwable) {
+                runCatching { tun?.close() }
+                config.delete()
+                throw error
+            }
+        }
+    }
+}

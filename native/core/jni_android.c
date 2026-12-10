@@ -1,0 +1,132 @@
+#include <arpa/inet.h>
+#include <jni.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "_cgo_export.h"
+
+static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port)
+{
+    struct sockaddr_in v4 = { .sin_family = AF_INET, .sin_port = htons(port) };
+    struct sockaddr_in6 v6 = { .sin6_family = AF_INET6, .sin6_port = htons(port) };
+    const struct sockaddr *address;
+    socklen_t size;
+    if (inet_pton(AF_INET, ip, &v4.sin_addr) == 1) {
+        address = (const struct sockaddr *)&v4;
+        size = sizeof(v4);
+    } else if (inet_pton(AF_INET6, ip, &v6.sin6_addr) == 1) {
+        address = (const struct sockaddr *)&v6;
+        size = sizeof(v6);
+    } else {
+        return -1;
+    }
+
+    jclass type = (*env)->GetObjectClass(env, vpn);
+    if (!type)
+        return -1;
+    jmethodID protect = (*env)->GetMethodID(env, type, "protect", "(I)Z");
+    (*env)->DeleteLocalRef(env, type);
+    if (!protect)
+        return -1;
+
+    int fd = socket(address->sa_family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
+    if (fd < 0)
+        return -1;
+    jboolean allowed = (*env)->CallBooleanMethod(env, vpn, protect, (jint)fd);
+    if ((*env)->ExceptionCheck(env) || !allowed || connect(fd, address, size) != 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_example_dnstt_vpn_NativeCore_startProxy(JNIEnv *env, jobject self)
+{
+    char *password = GoStartProxy();
+    if (!password)
+        return NULL;
+    jstring result = (*env)->NewStringUTF(env, password);
+    free(password);
+    return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_org_example_dnstt_vpn_NativeCore_proxyRunning(JNIEnv *env, jobject self)
+{
+    return GoProxyRunning() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_example_dnstt_vpn_NativeCore_stopProxy(JNIEnv *env, jobject self)
+{
+    GoStopProxy();
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_example_dnstt_vpn_NativeCore_addClone(JNIEnv *env, jobject self, jint weight)
+{
+    return GoAddClone(weight);
+}
+
+JNIEXPORT void JNICALL
+Java_org_example_dnstt_vpn_NativeCore_removeClone(JNIEnv *env, jobject self, jlong handle)
+{
+    GoRemoveClone(handle);
+}
+
+JNIEXPORT void JNICALL
+Java_org_example_dnstt_vpn_NativeCore_setWeight(JNIEnv *env, jobject self, jlong handle, jint weight)
+{
+    GoSetWeight(handle, weight);
+}
+
+JNIEXPORT jlongArray JNICALL
+Java_org_example_dnstt_vpn_NativeCore_cloneStats(JNIEnv *env, jobject self, jlong handle)
+{
+    int64_t stats[3];
+    if (!GoCloneStats(handle, stats))
+        return NULL;
+    jlong values[] = { stats[0], stats[1], stats[2] };
+    jlongArray result = (*env)->NewLongArray(env, 3);
+    if (result)
+        (*env)->SetLongArrayRegion(env, result, 0, 3, values);
+    return result;
+}
+
+JNIEXPORT jstring JNICALL
+Java_org_example_dnstt_vpn_NativeCore_connectClone(JNIEnv *env, jobject self, jlong handle,
+                                                  jstring ip, jint port, jbyteArray config,
+                                                  jobject vpn)
+{
+    const char *address = (*env)->GetStringUTFChars(env, ip, NULL);
+    if (!address)
+        return NULL;
+    int fd = open_resolver(env, vpn, address, port);
+    (*env)->ReleaseStringUTFChars(env, ip, address);
+    if (fd < 0) {
+        if ((*env)->ExceptionCheck(env))
+            return NULL;
+        return (*env)->NewStringUTF(env, "resolver");
+    }
+
+    jsize size = (*env)->GetArrayLength(env, config);
+    char *payload = malloc(size);
+    if (!payload) {
+        close(fd);
+        return (*env)->NewStringUTF(env, "config");
+    }
+    (*env)->GetByteArrayRegion(env, config, 0, size, (jbyte *)payload);
+    if ((*env)->ExceptionCheck(env)) {
+        free(payload);
+        close(fd);
+        return NULL;
+    }
+    char *status = GoConnectClone(handle, fd, payload, size);
+    free(payload);
+    jstring result = (*env)->NewStringUTF(env, status);
+    free(status);
+    return result;
+}

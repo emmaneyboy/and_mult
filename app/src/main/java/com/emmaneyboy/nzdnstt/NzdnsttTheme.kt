@@ -16,6 +16,13 @@ internal enum class AppThemeMode(val preferenceValue: String, val label: String)
     DARK("dark", "Dark")
 }
 
+internal enum class BackButtonBehavior(val preferenceValue: String, val label: String, val description: String) {
+    MINIMIZE("minimize", "Minimize app", "Send the app to the background."),
+    STAY("stay", "Stay in app", "Keep the app open on the Overview screen."),
+    EXIT("exit", "Exit app", "Close the app task. An active VPN tunnel will continue."),
+    ASK("ask", "Ask every time", "Choose whether to minimize, stay, or exit.")
+}
+
 private val LightColors = lightColorScheme(
     primary = Color(0xFF006B59),
     onPrimary = Color.White,

@@ -57,6 +57,7 @@ In Multiple mode, change the routing policy under **Overview → Load balancing*
 
 ### VPN settings and notification controls
 
+- **Back button:** Choose **Minimize app**, **Stay in app**, **Exit app**, or **Ask every time** under Settings. On other screens, Back returns to Overview. Exit closes the app task but leaves an active VPN tunnel running; stop the tunnel from Overview or its notification.
 - **VPN notifications:** Allow notifications on Android 13 or later to see the VPN state and the **Stop** and **Restart** actions in the notification area. Restart reconnects the selected clones. **Keep disconnected status** leaves a dismissible notification that can restart the same selection, without leaving the VPN running.
 - **Quick Settings:** Add the **nzdnstt** tile using Android's Quick Settings editor. It disconnects an active VPN or reconnects the previous selection while the app process is running. After a fresh process start it uses the Overview selection.
 - **DNSTT tunnels:** **Single** keeps one clone active; select a clone's **Start** button to switch to it. **Multiple** runs the selected clones together. Set 0–20 automatic retries per clone after a retryable failure (default 3; 0 disables retries). Android's VPN interface closes and normal routing resumes after the last clone stops or runs out of retries. Waiting for SSH verification does not keep an otherwise idle VPN interface open.

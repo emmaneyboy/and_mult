@@ -31,7 +31,9 @@ class MainActivity : ComponentActivity() {
     private val notifications by lazy { VpnNotifications(this) }
     private val notificationPrefs by lazy { getSharedPreferences("notification_permissions", MODE_PRIVATE) }
     private val appearancePrefs by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
+    private val navigationPrefs by lazy { getSharedPreferences("navigation", MODE_PRIVATE) }
     private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
+    private var backButtonBehavior by mutableStateOf(BackButtonBehavior.EXIT)
     private var notificationAccess by mutableStateOf(false)
     private var pendingVpnCommand: Intent? = null
     private val notificationRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -46,6 +48,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val savedTheme = appearancePrefs.getString(THEME_MODE, null)
         themeMode = AppThemeMode.entries.firstOrNull { it.preferenceValue == savedTheme } ?: AppThemeMode.SYSTEM
+        val savedBackBehavior = navigationPrefs.getString(BACK_BUTTON_BEHAVIOR, null)
+        backButtonBehavior = BackButtonBehavior.entries.firstOrNull { it.preferenceValue == savedBackBehavior }
+            ?: BackButtonBehavior.EXIT
         @Suppress("DEPRECATION")
         val restoredCommand = savedInstanceState?.getParcelable<Intent>(PENDING_VPN_COMMAND)
         pendingVpnCommand = restoredCommand
@@ -59,7 +64,9 @@ class MainActivity : ComponentActivity() {
             }
             LaunchedEffect(dark) { updateSystemBars(dark) }
             NzdnsttTheme(dark) {
-                TunnelScreen(model, ::command, notificationAccess, ::manageNotifications, themeMode, ::changeTheme)
+                TunnelScreen(model, ::command, notificationAccess, ::manageNotifications, themeMode, ::changeTheme,
+                    backButtonBehavior, ::changeBackButtonBehavior,
+                    minimize = { moveTaskToBack(true) }, exit = { finishAndRemoveTask() })
             }
         }
     }
@@ -68,6 +75,12 @@ class MainActivity : ComponentActivity() {
         if (themeMode == mode) return
         appearancePrefs.edit().putString(THEME_MODE, mode.preferenceValue).apply()
         themeMode = mode
+    }
+
+    private fun changeBackButtonBehavior(behavior: BackButtonBehavior) {
+        if (backButtonBehavior == behavior) return
+        navigationPrefs.edit().putString(BACK_BUTTON_BEHAVIOR, behavior.preferenceValue).apply()
+        backButtonBehavior = behavior
     }
 
     private fun updateSystemBars(dark: Boolean) {
@@ -142,6 +155,7 @@ class MainActivity : ComponentActivity() {
         const val ASKED_NOTIFICATIONS = "asked_notifications"
         const val PENDING_VPN_COMMAND = "pending_vpn_command"
         const val THEME_MODE = "theme_mode"
+        const val BACK_BUTTON_BEHAVIOR = "back_button_behavior"
         // Match the default AndroidX navigation scrims on Android 8 and 9.
         val LIGHT_NAVIGATION_SCRIM = 0xE6FFFFFF.toInt()
         val DARK_NAVIGATION_SCRIM = 0x801B1B1B.toInt()

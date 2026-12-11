@@ -49,9 +49,13 @@ class VpnTileService : TileService() {
                 manager.awaitConfiguration()
                 if (manager.vpn.value.state != VpnState.OFF) return@launch
                 val ids = manager.reconnectSelection()
-                val intent = if (ids.isEmpty()) Intent(this, MainActivity::class.java) else
-                    Intent(this, VpnPermissionActivity::class.java).setAction(TunnelVpnService.ACTION_START)
+                val intent = if (ids.isEmpty()) {
+                    Intent(this@VpnTileService, MainActivity::class.java)
+                } else {
+                    Intent(this@VpnTileService, VpnPermissionActivity::class.java)
+                        .setAction(TunnelVpnService.ACTION_START)
                         .putStringArrayListExtra(TunnelVpnService.EXTRA_CLONES, ArrayList(ids))
+                }
                 open(intent)
             }
             VpnState.STOPPING -> Unit

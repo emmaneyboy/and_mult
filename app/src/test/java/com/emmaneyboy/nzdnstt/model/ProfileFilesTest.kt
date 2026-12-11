@@ -3,6 +3,7 @@ package com.emmaneyboy.nzdnstt.model
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -56,6 +57,23 @@ class ProfileFilesTest {
             sendBufferBytes = 65_536, receiveBufferBytes = 131_072, showDisconnectedNotification = false,
             dns1 = "192.0.2.53:5353", dns2 = "[2001:db8::53]:53", sshCompression = true,
             sshCipher = SshCipher.CHACHA20_POLY1305), configuration.settings)
+    }
+
+    @Test
+    fun savesSplitTunnelingModeAndSelectionEvenWhenOff() {
+        val packages = setOf("com.example.browser", "com.example.mail")
+        for (mode in SplitTunnelMode.entries) {
+            val saved = TunnelConfiguration(settings = VpnSettings(splitTunnel = SplitTunnelSettings(mode, packages)))
+            val reopened = decodeConfiguration(JSONObject(encodeConfiguration(saved).toString()))
+            assertEquals(saved.settings.splitTunnel, reopened.settings.splitTunnel)
+        }
+    }
+
+    @Test
+    fun includeModeRequiresASelection() {
+        val settings = VpnSettings(splitTunnel = SplitTunnelSettings(SplitTunnelMode.INCLUDE))
+        val error = assertThrows(IllegalArgumentException::class.java) { settings.validated() }
+        assertTrue(error.message.orEmpty().contains("Select at least one app"))
     }
 
     @Test

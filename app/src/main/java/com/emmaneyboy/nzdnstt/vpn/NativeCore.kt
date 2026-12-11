@@ -1,7 +1,6 @@
 package com.emmaneyboy.nzdnstt.vpn
 
 import android.net.VpnService
-import android.util.Base64
 import com.emmaneyboy.nzdnstt.model.IpEndpoint
 import com.emmaneyboy.nzdnstt.model.SshAuthentication
 import com.emmaneyboy.nzdnstt.model.TunnelProfile
@@ -17,17 +16,21 @@ internal object NativeCore {
     external fun addClone(weight: Int): Long
     external fun removeClone(handle: Long)
     external fun setDraining(handle: Long, draining: Boolean): Boolean
+    external fun setKeepAlivePaused(paused: Boolean)
     external fun setWeight(handle: Long, weight: Int)
     external fun setLoadBalancing(mode: Int)
     private external fun cloneStats(handle: Long): LongArray?
 
-    private external fun connectClone(handle: Long, ip: String, port: Int, config: ByteArray, vpn: VpnService): String
+    private external fun connectClone(
+        handle: Long, ip: String, port: Int, config: ByteArray, keyAuth: Boolean,
+        credential: ByteArray, passphrase: ByteArray, vpn: VpnService
+    ): String
 
     fun status(handle: Long): NativeCloneStatus? = cloneStats(handle)?.let { stats ->
         NativeCloneStatus(stats[0], stats[1], stats[2], stats[3].takeIf { it > 0 }, when (stats[4]) {
             0L -> null
-            2L -> "keepalive"
-            else -> "down"
+            KEEP_ALIVE_FAILED -> NativeFailure.KEEPALIVE.code
+            else -> NativeFailure.DOWN.code
         }, drained = stats[5] != 0L)
     }
 
@@ -47,26 +50,22 @@ internal object NativeCore {
                 .put("intervalSeconds", settings.keepAliveIntervalSeconds)
                 .put("timeoutSeconds", settings.keepAliveTimeoutSeconds)
                 .put("target", settings.keepAliveTarget))
-            .apply {
-                when (profile.sshAuth) {
-                    SshAuthentication.PASSWORD -> put("password", encodeCredential(profile.sshPassword))
-                    SshAuthentication.PRIVATE_KEY -> {
-                        put("privateKey", encodeCredential(profile.sshPrivateKey))
-                        put("passphrase", encodeCredential(profile.sshKeyPassphrase))
-                    }
-                }
-            }.toString().encodeToByteArray()
+            .toString().encodeToByteArray()
+        val keyAuth = profile.sshAuth == SshAuthentication.PRIVATE_KEY
+        val credential = (if (keyAuth) profile.sshPrivateKey else profile.sshPassword).encodeToByteArray()
         try {
-            return connectClone(handle, resolver.ip, resolver.port, payload, vpn)
+            val passphrase = if (keyAuth) profile.sshKeyPassphrase.encodeToByteArray() else ByteArray(0)
+            try {
+                return connectClone(handle, resolver.ip, resolver.port, payload, keyAuth, credential, passphrase, vpn)
+            } finally {
+                passphrase.fill(0)
+            }
         } finally {
-            payload.fill(0)
+            credential.fill(0)
         }
     }
 
-    private fun encodeCredential(value: String): String {
-        val bytes = value.encodeToByteArray()
-        return try { Base64.encodeToString(bytes, Base64.NO_WRAP) } finally { bytes.fill(0) }
-    }
+    private const val KEEP_ALIVE_FAILED = 2L
 }
 
 internal data class NativeCloneStatus(

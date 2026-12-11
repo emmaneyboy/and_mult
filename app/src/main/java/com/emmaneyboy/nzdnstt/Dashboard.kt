@@ -47,11 +47,16 @@ internal fun Dashboard(
             Card(colors = CardDefaults.cardColors(containerColor = colors.primaryContainer)) {
                 Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("VPN connection", style = MaterialTheme.typography.labelLarge)
-                    Text(vpnTitle(vpn.state), style = MaterialTheme.typography.headlineSmall)
+                    Text(when {
+                        vpn.onlyDraining -> "Draining"
+                        vpn.retriesPaused -> "Waiting for network (Doze)"
+                        else -> vpnTitle(vpn.state)
+                    }, style = MaterialTheme.typography.headlineSmall)
                     Text("$connectedClones of ${config.clones.size} clones running", style = MaterialTheme.typography.bodyMedium)
                     if (vpn.drainingClones > 0) {
                         Text("${vpn.drainingClones} draining", style = MaterialTheme.typography.labelMedium)
                     }
+                    if (vpn.onlyDraining) Text("No tunnel is accepting new connections.", style = MaterialTheme.typography.bodySmall)
                     Text(config.settings.tunnelMode.label, style = MaterialTheme.typography.labelMedium)
                     Text("TCP and Android DNS only. App UDP such as QUIC, calls, and games may not work.",
                         style = MaterialTheme.typography.bodySmall)

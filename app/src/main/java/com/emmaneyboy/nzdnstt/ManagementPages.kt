@@ -48,6 +48,7 @@ import com.emmaneyboy.nzdnstt.model.CloneState
 import com.emmaneyboy.nzdnstt.model.PendingHostKey
 import com.emmaneyboy.nzdnstt.model.TunnelConfiguration
 import com.emmaneyboy.nzdnstt.model.TunnelProfile
+import com.emmaneyboy.nzdnstt.vpn.DRAIN_GRACE_MS
 import com.emmaneyboy.nzdnstt.vpn.TunnelVpnService.Companion.ACTION_CANCEL_DRAIN
 import com.emmaneyboy.nzdnstt.vpn.TunnelVpnService.Companion.ACTION_DRAIN_CLONE
 import com.emmaneyboy.nzdnstt.vpn.TunnelVpnService.Companion.ACTION_RESTART
@@ -115,6 +116,7 @@ internal fun ClonesPage(
                 }.map { it.id }
                 val restart = selected.filter {
                     profiles.getValue(it.profileId).hasSshCredential &&
+                        runtime[it.id]?.draining != true &&
                         (runtime[it.id]?.state ?: CloneState.STOPPED) != CloneState.STOPPED
                 }.map { it.id }
                 Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -143,8 +145,11 @@ internal fun ClonesPage(
         ) {
             if (visible.isEmpty()) {
                 item {
-                    Text(if (selectedProfile == null) "No clones yet. Add clones from a saved profile."
-                        else "This profile has no clones.", style = MaterialTheme.typography.bodyMedium)
+                    Text(when {
+                        config.profiles.isEmpty() -> "Create or import a profile before adding clones."
+                        selectedProfile != null -> "This profile has no clones."
+                        else -> "No clones yet. Use Add clones to create one from a saved profile."
+                    }, style = MaterialTheme.typography.bodyMedium)
                 }
             }
             items(visible, key = { it.id }) { clone ->
@@ -214,12 +219,16 @@ private fun CloneCard(
                 if (runtime.state == CloneState.RUNNING) {
                     Text("${runtime.activeConnections} active · ${runtime.latencyMs} ms · ${runtime.failurePermille / 10}% failures",
                         style = MaterialTheme.typography.bodySmall)
-                    Text(if (runtime.keepAliveEnabled) keepAliveSummary(LocalContext.current, runtime.lastKeepAliveMillis)
-                        else "Keep alive is off for this connection.", style = MaterialTheme.typography.bodySmall)
-                    if (runtime.draining) Text("Finishing existing connections before stopping.",
-                        style = MaterialTheme.typography.bodySmall)
+                    Text(when {
+                        runtime.draining -> "Finishing existing connections for up to ${DRAIN_GRACE_MS / 60_000} minutes."
+                        runtime.keepAliveEnabled -> keepAliveSummary(LocalContext.current, runtime.lastKeepAliveMillis)
+                        else -> "Keep alive is off for this connection."
+                    }, style = MaterialTheme.typography.bodySmall)
                 }
-                FormError(runtime.detail)
+                runtime.detail?.let { detail ->
+                    if (runtime.state == CloneState.FAILED) FormError(detail)
+                    else Text(detail, style = MaterialTheme.typography.bodySmall)
+                }
                 if (!selecting) {
                     when (runtime.state) {
                         CloneState.STOPPED, CloneState.FAILED -> if (profile.hasSshCredential) {
@@ -241,7 +250,7 @@ private fun CloneCard(
                             command(if (runtime.draining) ACTION_CANCEL_DRAIN else ACTION_DRAIN_CLONE)
                         })
                     }
-                    if (runtime.state != CloneState.STOPPED) {
+                    if (runtime.state != CloneState.STOPPED && !runtime.draining) {
                         add(MenuAction("Restart", canStart) { command(ACTION_RESTART) })
                     }
                     if (runtime.state == CloneState.NEEDS_TRUST) {

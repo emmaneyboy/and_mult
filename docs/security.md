@@ -1,7 +1,21 @@
 # Security assumptions
 
-- Profiles, clone definitions, saved VPN settings and SSH host trust are stored in one authenticated record encrypted with AES-256-GCM. A non-exportable Android Keystore key and a fresh, provider-generated IV protect each write. New records authenticate the storage context as additional data. Legacy AES-GCM records can be read and are upgraded on the next successful save. Android backups are disabled. A missing key or failed authentication stops loading without overwriting the encrypted record.
-- The primary threat is extraction or modification of profile files at rest. A rooted or compromised device, a live process memory dump, or an attacker able to operate the unlocked app is outside that protection. The key is available to the app in the background for reconnects. JVM strings, cryptographic library objects, and Android input components can hold transient plaintext; managed memory cannot be guaranteed to be erased. Owned plaintext byte buffers are cleared after use in the store, key import, and Kotlin/JNI/Go credential paths.
-- SSH authenticates the server against a verified SHA-256 fingerprint before offering a password or user key. Compare the fingerprint shown in the verification dialog with an independent value from your provider. A changed key fails closed. DNSTT authentication uses the saved DNSTT public key. The SSH server sees forwarded destinations and can see unencrypted application traffic after it leaves the tunnel; HTTPS remains important.
-- Passwords, client private keys, passphrases, and SSH fingerprints never go into portable profile files, the log buffer or notifications. The profile archive includes the DNSTT public key and connection settings; share it accordingly. An imported private-key file is not modified or removed from its original storage. The app stores the imported copy and any passphrase inside the encrypted record.
-- Runtime activity logs use fixed status text and clone ordinals. The SSH and DNSTT paths do not log raw protocol errors or credentials in debug or release builds. The loopback SOCKS proxy uses a new random credential each time the VPN starts.
+## Saved profiles and clones
+
+Profiles, credentials, clone definitions, VPN settings, and trusted SSH fingerprints share an authenticated AES-256-GCM record. Android Keystore holds the non-exportable key. Each write uses a fresh provider-generated IV and authenticates the record's storage context. The record is written atomically under Android's app-private no-backup directory. Backup is disabled, and Android 12 and later have explicit backup and device-transfer exclusions for the legacy preferences.
+
+Upgrades of the same app can read both previous encrypted formats. After a successful read, the app writes the new record and verifies that it was stored before removing the old copy. Older app builds cannot read the migrated record. A missing Keystore key or an unreadable or unauthenticated record stops loading without overwriting the saved data. A new installation cannot decrypt another installation's record. Portable profile files carry connection settings and the DNSTT public key; they omit SSH credentials and trusted fingerprints.
+
+The storage protects against reading or editing the record at rest. It does not prevent replacing it with a previously saved valid copy. A compromised or rooted device, a live memory dump, and an attacker able to operate the unlocked app are outside this protection. The Keystore key is available to the app for background reconnects without an authentication prompt.
+
+## SSH credentials in use
+
+Password authentication remains available without a private key. If you import an SSH private key, the original file stays where you selected it. The app stores its copy and any passphrase in the encrypted record. A saved passphrase and encrypted key are available together to the app during login.
+
+Credential fields are masked, and the profile-editing dialog blocks Android screen capture. Draft credentials are kept out of saved UI state. Credential buffers used for file import, profile encryption and the Kotlin/JNI/Go handoff are cleared after use. Go clears the input key and passphrase as soon as the signer has been parsed. Profile strings, input components and cryptographic library objects can still hold credentials in memory; this does not guarantee process-wide erasure.
+
+## Network trust and logs
+
+DNSTT authenticates the tunnel server using the saved DNSTT public key. SSH then checks the saved SHA-256 host fingerprint before offering either login method. On first use, compare the displayed fingerprint with an independent value from your provider before trusting it. A changed host key blocks authentication. The SSH server sees forwarded destinations and any traffic that is not independently encrypted, so use HTTPS where available.
+
+Activity logs and notifications use fixed diagnostic messages and omit SSH passwords, client private keys, passphrases and fingerprints. The SSH and DNSTT paths do not log raw protocol errors. The loopback SOCKS proxy uses a fresh random credential for each VPN session.

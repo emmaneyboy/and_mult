@@ -4,6 +4,15 @@ enum class TunnelMode(val label: String) {
     SINGLE("Single tunnel"), MULTIPLE("Multiple tunnels")
 }
 
+enum class SplitTunnelMode(val label: String) {
+    OFF("Off"), INCLUDE("Include selected apps"), EXCLUDE("Exclude selected apps")
+}
+
+data class SplitTunnelSettings(
+    val mode: SplitTunnelMode = SplitTunnelMode.OFF,
+    val packages: Set<String> = emptySet()
+)
+
 enum class SshCipher(val label: String, internal val algorithm: String) {
     AUTOMATIC("Automatic", ""),
     CHACHA20_POLY1305("ChaCha20-Poly1305", "chacha20-poly1305@openssh.com"),
@@ -18,8 +27,8 @@ data class VpnSettings(
     val tunnelMode: TunnelMode = TunnelMode.MULTIPLE,
     val retryCount: Int = 3,
     val keepAliveEnabled: Boolean = true,
-    val keepAliveIntervalSeconds: Int = 25,
-    val keepAliveTimeoutSeconds: Int = 20,
+    val keepAliveIntervalSeconds: Int = DEFAULT_KEEP_ALIVE_INTERVAL,
+    val keepAliveTimeoutSeconds: Int = DEFAULT_KEEP_ALIVE_TIMEOUT,
     val keepAliveTarget: String = "",
     val sendBufferBytes: Int = DEFAULT_BUFFER_BYTES,
     val receiveBufferBytes: Int = DEFAULT_BUFFER_BYTES,
@@ -28,15 +37,23 @@ data class VpnSettings(
     val dns2: String = "",
     val sshCompression: Boolean = false,
     val sshCipher: SshCipher = SshCipher.AUTOMATIC,
-    val maxFlowsPerClone: Int = MAX_FLOWS_PER_CLONE
+    val maxFlowsPerClone: Int = MAX_FLOWS_PER_CLONE,
+    val splitTunnel: SplitTunnelSettings = SplitTunnelSettings()
 ) {
     fun validated(): VpnSettings {
+        require(splitTunnel.mode != SplitTunnelMode.INCLUDE || splitTunnel.packages.isNotEmpty()) {
+            "Select at least one app to include in the VPN, or turn split tunneling off."
+        }
         require(retryCount in 0..MAX_RETRIES) { "Retry count must be between 0 and $MAX_RETRIES." }
         require(maxFlowsPerClone in 1..MAX_FLOWS_PER_CLONE) {
             "Flows per clone must be between 1 and $MAX_FLOWS_PER_CLONE."
         }
-        require(keepAliveIntervalSeconds in 5..900) { "Keep-alive interval must be between 5 and 900 seconds." }
-        require(keepAliveTimeoutSeconds in 1..60) { "Keep-alive timeout must be between 1 and 60 seconds." }
+        require(keepAliveIntervalSeconds in MIN_KEEP_ALIVE_INTERVAL..MAX_KEEP_ALIVE_INTERVAL) {
+            "Keep-alive interval must be between $MIN_KEEP_ALIVE_INTERVAL and $MAX_KEEP_ALIVE_INTERVAL seconds."
+        }
+        require(keepAliveTimeoutSeconds in MIN_KEEP_ALIVE_TIMEOUT..MAX_KEEP_ALIVE_TIMEOUT) {
+            "Keep-alive timeout must be between $MIN_KEEP_ALIVE_TIMEOUT and $MAX_KEEP_ALIVE_TIMEOUT seconds."
+        }
         require(sendBufferBytes in MIN_BUFFER_BYTES..MAX_BUFFER_BYTES) {
             "Send buffer must be between $MIN_BUFFER_BYTES and $MAX_BUFFER_BYTES bytes."
         }
@@ -53,6 +70,13 @@ data class VpnSettings(
 
     companion object {
         const val DEFAULT_DNS = "1.1.1.1:53"
+        const val DEFAULT_KEEP_ALIVE_INTERVAL = 25
+        const val DEFAULT_KEEP_ALIVE_TIMEOUT = 20
+        const val BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL = 120
+        const val MIN_KEEP_ALIVE_INTERVAL = 5
+        const val MAX_KEEP_ALIVE_INTERVAL = 900
+        const val MIN_KEEP_ALIVE_TIMEOUT = 1
+        const val MAX_KEEP_ALIVE_TIMEOUT = 60
         const val DEFAULT_BUFFER_BYTES = 32 * 1024
         const val MIN_BUFFER_BYTES = 4 * 1024
         const val MAX_BUFFER_BYTES = 1024 * 1024

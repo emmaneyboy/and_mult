@@ -189,13 +189,13 @@ class CloneManager(context: Context) {
         val previous = currentVpn.value
         if (previous == status) return
         currentVpn.value = status
-        if (previous.state == status.state && previous.detail == status.detail) return
+        if (previous.state == status.state && previous.detail == status.detail && previous.retriesPaused == status.retriesPaused) return
         val message = status.detail ?: when (status.state) {
             VpnState.OFF -> "VPN disconnected."
             VpnState.WAITING -> "Preparing VPN and waiting for an authenticated clone."
             VpnState.VERIFYING -> "Waiting for SSH host key verification."
             VpnState.CONNECTED -> "VPN routing is active."
-            VpnState.RETRYING -> "No tunnel is connected. Reconnecting."
+            VpnState.RETRYING -> if (status.retriesPaused) "Waiting for Android to allow network access." else "No tunnel is connected. Reconnecting."
             VpnState.STOPPING -> "Disconnecting VPN."
         }
         val level = when {

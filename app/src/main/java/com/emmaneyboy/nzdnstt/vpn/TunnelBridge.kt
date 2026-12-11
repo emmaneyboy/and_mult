@@ -1,13 +1,18 @@
 package com.emmaneyboy.nzdnstt.vpn
 
 import android.app.PendingIntent
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import hev.htproxy.TProxyService
 import com.emmaneyboy.nzdnstt.R
+import com.emmaneyboy.nzdnstt.model.SplitTunnelMode
+import com.emmaneyboy.nzdnstt.model.SplitTunnelSettings
 import com.emmaneyboy.nzdnstt.model.TrafficBytes
 import java.io.Closeable
 import java.io.File
+
+internal class NoIncludedAppsException : IllegalStateException()
 
 internal class TunnelBridge private constructor(
     private val tun: ParcelFileDescriptor,
@@ -41,8 +46,21 @@ internal class TunnelBridge private constructor(
         private const val DNS1 = "10.77.0.2"
         private const val DNS2 = "10.77.0.3"
 
-        fun start(vpn: VpnService, password: String, app: PendingIntent, secondaryDns: Boolean): TunnelBridge {
+        fun start(
+            vpn: VpnService, password: String, app: PendingIntent, secondaryDns: Boolean, splitTunnel: SplitTunnelSettings
+        ): TunnelBridge {
             check(!TProxyService.TProxyIsRunning()) { "TUN worker is already running" }
+            val builder = vpn.Builder()
+                .setSession(vpn.getString(R.string.app_name))
+                .setConfigureIntent(app)
+                .setMtu(MTU)
+                .addAddress("10.77.0.1", 32)
+                .addAddress("fd77:77::1", 128)
+                .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
+                .addDnsServer(DNS1)
+                .apply { if (secondaryDns) addDnsServer(DNS2) }
+            builder.addAppRules(splitTunnel)
             val config = File.createTempFile("hev-", ".yml", vpn.cacheDir)
             var tun: ParcelFileDescriptor? = null
             try {
@@ -64,17 +82,7 @@ internal class TunnelBridge private constructor(
                       udp-new-timeout: 23000
                       log-level: error
                 """.trimIndent() + "\n")
-                val descriptor = requireNotNull(vpn.Builder()
-                    .setSession(vpn.getString(R.string.app_name))
-                    .setConfigureIntent(app)
-                    .setMtu(MTU)
-                    .addAddress("10.77.0.1", 32)
-                    .addAddress("fd77:77::1", 128)
-                    .addRoute("0.0.0.0", 0)
-                    .addRoute("::", 0)
-                    .addDnsServer(DNS1)
-                    .apply { if (secondaryDns) addDnsServer(DNS2) }
-                    .establish()) { "VPN permission was revoked" }
+                val descriptor = requireNotNull(builder.establish()) { "VPN permission was revoked" }
                 tun = descriptor
                 check(TProxyService.TProxyStartService(config.absolutePath, descriptor.fd)) { "Could not start TUN worker" }
                 return TunnelBridge(descriptor, config)
@@ -85,4 +93,20 @@ internal class TunnelBridge private constructor(
             }
         }
     }
+}
+
+private fun VpnService.Builder.addAppRules(settings: SplitTunnelSettings) {
+    if (settings.mode == SplitTunnelMode.OFF) return
+    val include = settings.mode == SplitTunnelMode.INCLUDE
+    var added = 0
+    for (app in settings.packages) {
+        try {
+            if (include) addAllowedApplication(app) else addDisallowedApplication(app)
+            added++
+        } catch (_: PackageManager.NameNotFoundException) {
+            // An app can be uninstalled since it was selected. Keep its saved selection for later.
+        }
+    }
+    // With no calls to addAllowedApplication, Android would silently route all apps.
+    if (include && added == 0) throw NoIncludedAppsException()
 }

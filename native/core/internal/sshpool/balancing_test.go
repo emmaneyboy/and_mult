@@ -201,3 +201,44 @@ func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 		pool.SetDraining(id, false)
 	}
 }
+
+func TestNewModesFailOverWhileDrainingAndReadmitAfterCancel(t *testing.T) {
+	for mode := balancePowerOfTwoChoices; mode <= balanceLeastResponseTime; mode++ {
+		var pool Pool
+		primaryID, secondaryID := pool.Add(5), pool.Add(1)
+		primary, secondary := pool.clones[primaryID], pool.clones[secondaryID]
+		primary.client, secondary.client = &ssh.Client{}, &ssh.Client{}
+		pool.SetMode(int(mode))
+		if !pool.SetDraining(primaryID, true) || pool.reserve(nil) != secondary {
+			t.Fatalf("mode %d didn't route new traffic to the alternate clone", mode)
+		}
+		if !pool.SetDraining(primaryID, false) || pool.reserve(map[*sshClone]bool{secondary: true}) != primary {
+			t.Fatalf("mode %d didn't readmit the clone after canceling drain", mode)
+		}
+		pool.Close()
+	}
+}
+
+func TestPriorityAndResponseTimeBreakTiesByLeastRecentlyPicked(t *testing.T) {
+	recent := &sshClone{id: 1, weight: 3, latencyMs: 40, lastPicked: 4}
+	idle := &sshClone{id: 2, weight: 3, latencyMs: 40, lastPicked: 2}
+	var pool Pool
+	for _, mode := range []balanceMode{balancePriorityFailover, balanceLeastResponseTime} {
+		pool.SetMode(int(mode))
+		if pool.pick([]*sshClone{recent, idle}) != idle || pool.pick([]*sshClone{idle, recent}) != idle {
+			t.Fatalf("mode %d didn't break ties by least recently picked", mode)
+		}
+	}
+}
+
+func TestDrainCancelsAnUnauthenticatedClone(t *testing.T) {
+	var pool Pool
+	defer pool.Close()
+	id := pool.Add(1)
+	if pool.SetDraining(id, true) || pool.clones[id].ctx.Err() == nil {
+		t.Fatal("draining a clone without an authenticated session must cancel the handshake")
+	}
+	if pool.SetDraining(id, false) || pool.reserve(nil) != nil {
+		t.Fatal("canceling drain must not revive a canceled handshake")
+	}
+}

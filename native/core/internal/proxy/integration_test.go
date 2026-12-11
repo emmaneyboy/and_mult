@@ -51,6 +51,9 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	config := sshpool.Config{Host: testHost, DNSTTKey: key, Username: testssh.User, Password: []byte(testssh.Password)}
 	start := func(config sshpool.Config, expected string) int64 {
 		t.Helper()
+		config.Password = bytes.Clone(config.Password)
+		config.PrivateKey = bytes.Clone(config.PrivateKey)
+		config.Passphrase = bytes.Clone(config.Passphrase)
 		id := pool.Add(1)
 		t.Cleanup(func() { pool.Remove(id) })
 		udp, err := net.DialUDP("udp4", nil, resolver)
@@ -99,8 +102,15 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	compressed.Compression = true
 	compressed.Password = nil
 	compressed.PrivateKey = pem.EncodeToMemory(keyBlock)
-	start(compressed, "key_passphrase")
+	start(compressed, "key_passphrase_required")
 	compressed.Passphrase = passphrase
+	untrustedKey := compressed
+	untrustedKey.Fingerprint = ""
+	authAttempts := server.AuthAttempts.Load()
+	start(untrustedKey, "trust:"+server.Fingerprint)
+	if server.AuthAttempts.Load() != authAttempts {
+		t.Fatal("SSH received a client key before the host identity was trusted")
+	}
 	third := start(compressed, "ok")
 	testssh.CheckAlgorithms(t, *server.Algorithms.Load(), ssh.CipherChaCha20Poly1305, "zlib@openssh.com")
 	pool.SetMode(2) // Weighted round robin.
@@ -153,8 +163,15 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	if !pool.SetDraining(third, true) {
 		t.Fatal("could not drain a running clone")
 	}
+	if pool.Stats(third).Drained {
+		t.Fatal("clone reported drained while an established connection was still open")
+	}
 	socksRequest(t, proxy, request, 4).Close()
 	checkEcho(t, draining, []byte("an existing flow survives draining"))
+	if !pool.SetDraining(third, false) {
+		t.Fatal("could not cancel the drain")
+	}
+	checkEcho(t, socksRequest(t, proxy, request, 0), []byte("accepts new connections again"))
 	pool.Remove(third)
 }
 
@@ -193,8 +210,8 @@ func TestCancelDuringHandshake(t *testing.T) {
 	pool.Remove(id)
 	select {
 	case result := <-done:
-		if result == "ok" || pool.Stats(id) != nil {
-			t.Fatal("a canceled clone became eligible")
+		if result != "stopped" || pool.Stats(id) != nil {
+			t.Fatalf("canceled clone returned %q or became eligible", result)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("removing a clone did not cancel its handshake")

@@ -37,12 +37,36 @@ class TunnelSessionPolicyTest {
     }
 
     @Test
+    fun singleTunnelKeepsTheCloneAcceptingTrafficWhenReducingASelection() {
+        val running = CloneRuntime(CloneState.RUNNING)
+        val states = mapOf("draining" to running.copy(draining = true), "accepting" to running)
+        assertEquals(listOf("accepting"), selectedTunnelIds(TunnelMode.SINGLE, listOf("draining", "accepting"), states))
+        assertEquals(listOf("draining"), selectedTunnelIds(TunnelMode.SINGLE, listOf("draining"), states))
+    }
+
+    @Test
+    fun drainCompletesWhenNativeIsDoneOrTheGracePeriodEnds() {
+        val busy = NativeCloneStatus(20, 1, 0, null, null, drained = false)
+        assertNull(drainEnd(DRAIN_GRACE_MS - 1, busy))
+        assertNull(drainEnd(0, busy.copy(activeConnections = 0))) // A channel open may still be pending.
+        assertEquals(DrainEnd.TIMED_OUT, drainEnd(DRAIN_GRACE_MS, busy))
+        assertEquals(DrainEnd.COMPLETE, drainEnd(DRAIN_GRACE_MS, busy.copy(activeConnections = 0, drained = true)))
+        assertEquals(DrainEnd.DISCONNECTED, drainEnd(0, busy.copy(endReason = "down")))
+        assertEquals(DrainEnd.DISCONNECTED, drainEnd(0, null))
+    }
+
+    @Test
     fun retryBudgetIsBoundedAndDoesNotRetryInvalidCredentials() {
         assertEquals(listOf(1500L, 3000L, 6000L), (0..2).map { retryDelayMillis("keepalive", it, 3) })
         assertNull(retryDelayMillis("keepalive", 3, 3))
         assertNull(retryDelayMillis("dnstt", 0, 0))
         assertNull(retryDelayMillis("auth", 0, 3))
+        assertNull(retryDelayMillis("key_passphrase_required", 0, 3))
         assertNull(retryDelayMillis("key_passphrase", 0, 3))
+        assertNull(retryDelayMillis("resolver_config", 0, 3))
+        assertNull(retryDelayMillis("vpn_protect", 0, 3))
+        assertNull(retryDelayMillis("forward", 0, 3))
+        assertEquals(1_500L, retryDelayMillis("dns_unreachable", 0, 3))
         assertEquals(30_000L, retryDelayMillis("down", 19, 20))
     }
 
@@ -55,5 +79,7 @@ class TunnelSessionPolicyTest {
         assertEquals(NativeFailure.UNKNOWN, NativeFailure.fromCode("arbitrary server text"))
         assertFalse(PendingHostKey(fingerprint, "domain" to "key").toString().contains(fingerprint))
         assertTrue(NativeFailure.AUTH.detail(SshAuthentication.PRIVATE_KEY).contains("public-key"))
+        assertTrue(NativeFailure.AUTH.detail(SshAuthentication.PASSWORD).contains("password login"))
+        assertEquals(SshAuthentication.PRIVATE_KEY.missingCredential, NativeFailure.CREDENTIALS.detail(SshAuthentication.PRIVATE_KEY))
     }
 }

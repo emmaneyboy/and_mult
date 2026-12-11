@@ -3,9 +3,12 @@ package com.emmaneyboy.nzdnstt.model
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.AtomicFile
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -13,21 +16,39 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal class ProfileStore(context: Context) {
-    private val preferences = context.getSharedPreferences("dnstt_profiles", Context.MODE_PRIVATE)
+internal class ProfileStore(private val context: Context) {
+    // CloneManager loads this store before permitting any writes and serializes its saves.
+    private val file by lazy {
+        val directory = checkNotNull(context.noBackupFilesDir)
+        AtomicFile(File(directory, "dnstt-profiles.enc"))
+    }
+
+    private fun legacyPreferences() = context.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
 
     fun load(): TunnelConfiguration {
-        val encoded = preferences.getString(RECORD, null) ?: return TunnelConfiguration()
-        val data = Base64.decode(encoded, Base64.NO_WRAP)
-        check(data.size >= 1 + IV_SIZE + TAG_BYTES)
-        val version = data[0]
-        check(version == LEGACY_VERSION || version == RECORD_VERSION)
-        val cipher = Cipher.getInstance(CIPHER)
-        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(TAG_BYTES * 8, data, 1, IV_SIZE))
-        if (version == RECORD_VERSION) cipher.updateAAD(RECORD_CONTEXT)
-        val plaintext = cipher.doFinal(data, 1 + IV_SIZE, data.size - 1 - IV_SIZE)
+        val stored = try {
+            file.readFully()
+        } catch (missing: FileNotFoundException) {
+            if (file.baseFile.exists()) throw missing
+            null
+        }
+        val legacy = stored == null
+        val data = stored ?: legacyPreferences().getString(LEGACY_RECORD, null)
+            ?.let { Base64.decode(it, Base64.NO_WRAP) } ?: return TunnelConfiguration()
+        val key = key(create = false)
+        val plaintext = ProfileRecord.decrypt(data, key, legacy)
         return try {
-            decodeConfiguration(JSONObject(plaintext.decodeToString()))
+            val config = decodeConfiguration(JSONObject(plaintext.decodeToString()))
+            if (legacy) {
+                try {
+                    writeRecord(ProfileRecord.encrypt(plaintext, key))
+                } catch (_: Exception) {
+                    // Keep the old record usable and retry the migration on the next save or load.
+                    return config
+                }
+            }
+            forgetLegacyRecord()
+            config
         } finally {
             plaintext.fill(0)
         }
@@ -35,17 +56,38 @@ internal class ProfileStore(context: Context) {
 
     fun save(config: TunnelConfiguration) {
         val data = encodeConfiguration(config).toString().encodeToByteArray()
-        val record = try {
-            val cipher = Cipher.getInstance(CIPHER)
-            cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
-            check(cipher.iv.size == IV_SIZE)
-            cipher.updateAAD(RECORD_CONTEXT)
-            byteArrayOf(RECORD_VERSION) + cipher.iv + cipher.doFinal(data)
+        val encrypted = try {
+            val createKey = !file.baseFile.exists() && !legacyPreferences().contains(LEGACY_RECORD)
+            ProfileRecord.encrypt(data, key(create = createKey))
         } finally {
             data.fill(0)
         }
-        if (!preferences.edit().putString(RECORD, Base64.encodeToString(record, Base64.NO_WRAP)).commit()) {
+        writeRecord(encrypted)
+        forgetLegacyRecord()
+    }
+
+    private fun writeRecord(encrypted: ByteArray) {
+        val output = file.startWrite()
+        try {
+            output.write(encrypted)
+            output.fd.sync()
+        } catch (failure: IOException) {
+            file.failWrite(output)
+            throw failure
+        }
+        file.finishWrite(output)
+        // AtomicFile can report a rename failure only through Android logging.
+        if (!file.readFully().contentEquals(encrypted)) {
             throw IOException("Could not save profiles")
+        }
+    }
+
+    private fun forgetLegacyRecord() {
+        try {
+            // This preferences file held only the encrypted record. Also remove its .bak copy.
+            context.deleteSharedPreferences(LEGACY_PREFERENCES)
+        } catch (_: SecurityException) {
+            // The current record is already authoritative. Android backup rules exclude any old copy.
         }
     }
 
@@ -65,13 +107,40 @@ internal class ProfileStore(context: Context) {
 
     private companion object {
         const val KEY_ALIAS = "dnstt.profile-storage.v1"
-        const val RECORD = "profiles_and_clones"
-        const val CIPHER = "AES/GCM/NoPadding"
-        const val IV_SIZE = 12
-        const val TAG_BYTES = 16
-        const val LEGACY_VERSION: Byte = 1
-        const val RECORD_VERSION: Byte = 2
-        val RECORD_CONTEXT = "nzdnstt/profile-store/v2".encodeToByteArray()
+        const val LEGACY_PREFERENCES = "dnstt_profiles"
+        const val LEGACY_RECORD = "profiles_and_clones"
+    }
+}
+
+internal object ProfileRecord {
+    private const val CIPHER = "AES/GCM/NoPadding"
+    private const val IV_SIZE = 12
+    private const val TAG_BYTES = 16
+    private const val HEADER_SIZE = 1 + IV_SIZE
+    private const val LEGACY_VERSION: Byte = 1
+    private const val LEGACY_AAD_VERSION: Byte = 2
+    private const val FILE_VERSION: Byte = 3
+    private val legacyContext = "nzdnstt/profile-store/v2".encodeToByteArray()
+    private val fileContext = "nzdnstt/profile-store/no-backup/v3".encodeToByteArray()
+
+    fun encrypt(plaintext: ByteArray, key: SecretKey): ByteArray {
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = cipher.iv
+        check(iv.size == IV_SIZE)
+        cipher.updateAAD(fileContext)
+        return byteArrayOf(FILE_VERSION) + iv + cipher.doFinal(plaintext)
+    }
+
+    fun decrypt(data: ByteArray, key: SecretKey, legacy: Boolean): ByteArray {
+        check(data.size >= HEADER_SIZE + TAG_BYTES)
+        val version = data[0]
+        check(if (legacy) version == LEGACY_VERSION || version == LEGACY_AAD_VERSION else version == FILE_VERSION)
+        val cipher = Cipher.getInstance(CIPHER)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BYTES * Byte.SIZE_BITS, data, 1, IV_SIZE))
+        if (legacy && version == LEGACY_AAD_VERSION) cipher.updateAAD(legacyContext)
+        if (!legacy) cipher.updateAAD(fileContext)
+        return cipher.doFinal(data, HEADER_SIZE, data.size - HEADER_SIZE)
     }
 }
 
@@ -133,10 +202,14 @@ private fun encodeSettings(settings: VpnSettings): JSONObject = JSONObject()
     .put("sshCompression", settings.sshCompression)
     .put("sshCipher", settings.sshCipher.name)
     .put("maxFlowsPerClone", settings.maxFlowsPerClone)
+    .put("splitTunnel", JSONObject().put("mode", settings.splitTunnel.mode.name)
+        .put("packages", JSONArray(settings.splitTunnel.packages.sorted())))
 
 private fun decodeSettings(record: JSONObject?): VpnSettings {
     val defaults = VpnSettings()
     if (record == null) return defaults
+    val split = record.optJSONObject("splitTunnel")
+    val packages = split?.optJSONArray("packages")
     return VpnSettings(
         tunnelMode = TunnelMode.entries.firstOrNull { it.name == record.optString("tunnelMode") } ?: defaults.tunnelMode,
         retryCount = record.optInt("retryCount", defaults.retryCount),
@@ -151,6 +224,10 @@ private fun decodeSettings(record: JSONObject?): VpnSettings {
         dns2 = record.optString("dns2", defaults.dns2),
         sshCompression = record.optBoolean("sshCompression", defaults.sshCompression),
         sshCipher = SshCipher.entries.firstOrNull { it.name == record.optString("sshCipher") } ?: defaults.sshCipher,
-        maxFlowsPerClone = record.optInt("maxFlowsPerClone", defaults.maxFlowsPerClone)
+        maxFlowsPerClone = record.optInt("maxFlowsPerClone", defaults.maxFlowsPerClone),
+        splitTunnel = SplitTunnelSettings(
+            mode = SplitTunnelMode.entries.firstOrNull { it.name == split?.optString("mode") } ?: SplitTunnelMode.OFF,
+            packages = if (packages == null) emptySet() else List(packages.length(), packages::getString).toSet()
+        )
     )
 }

@@ -159,8 +159,11 @@ data class VpnStatus(
     val state: VpnState = VpnState.OFF,
     val detail: String? = null,
     val runningClones: Int = 0,
-    val drainingClones: Int = 0
-)
+    val drainingClones: Int = 0,
+    val retriesPaused: Boolean = false
+) {
+    val onlyDraining: Boolean get() = state == VpnState.CONNECTED && runningClones > 0 && runningClones == drainingClones
+}
 
 enum class LogLevel(val label: String) { INFO("Info"), WARNING("Warning"), ERROR("Error") }
 

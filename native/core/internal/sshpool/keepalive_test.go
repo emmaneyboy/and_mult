@@ -62,3 +62,31 @@ func TestUDPBufferDefaultsAndBounds(t *testing.T) {
 		t.Fatal("an out-of-range buffer was accepted")
 	}
 }
+
+func TestKeepAliveSkipsPausedAndDrainingClones(t *testing.T) {
+	var pool Pool
+	id := pool.Add(1)
+	clone := pool.clones[id]
+	clone.client = &ssh.Client{}
+	defer pool.Close()
+	if !pool.canProbe(clone) {
+		t.Fatal("a connected clone should run keep alive")
+	}
+	pool.SetKeepAlivePaused(true)
+	if pool.canProbe(clone) {
+		t.Fatal("keep alive ran while Android suspended probes")
+	}
+	pool.SetDraining(id, true)
+	pool.SetKeepAlivePaused(false)
+	if pool.canProbe(clone) {
+		t.Fatal("keep alive ran on a draining clone")
+	}
+	pool.SetDraining(id, false)
+	if !pool.canProbe(clone) {
+		t.Fatal("keep alive did not resume after canceling drain")
+	}
+	pool.Remove(id)
+	if pool.canProbe(clone) {
+		t.Fatal("keep alive ran on a stopped clone")
+	}
+}

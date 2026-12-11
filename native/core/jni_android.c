@@ -18,7 +18,14 @@ static void wipe_and_free(void *buffer, size_t size)
     free(buffer);
 }
 
-static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port)
+static int copy_bytes(JNIEnv *env, jbyteArray source, jsize size, char *destination)
+{
+    if (size > 0)
+        (*env)->GetByteArrayRegion(env, source, 0, size, (jbyte *)destination);
+    return !(*env)->ExceptionCheck(env);
+}
+
+static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port, const char **failure)
 {
     struct sockaddr_in v4 = { .sin_family = AF_INET, .sin_port = htons(port) };
     struct sockaddr_in6 v6 = { .sin6_family = AF_INET6, .sin6_port = htons(port) };
@@ -31,9 +38,11 @@ static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port)
         address = (const struct sockaddr *)&v6;
         size = sizeof(v6);
     } else {
+        *failure = "resolver_config";
         return -1;
     }
 
+    *failure = "native";
     jclass type = (*env)->GetObjectClass(env, vpn);
     if (!type)
         return -1;
@@ -42,11 +51,18 @@ static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port)
     if (!protect)
         return -1;
 
+    *failure = "resolver_socket";
     int fd = socket(address->sa_family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
     if (fd < 0)
         return -1;
     jboolean allowed = (*env)->CallBooleanMethod(env, vpn, protect, (jint)fd);
-    if ((*env)->ExceptionCheck(env) || !allowed || connect(fd, address, size) != 0) {
+    if ((*env)->ExceptionCheck(env) || !allowed) {
+        *failure = "vpn_protect";
+        close(fd);
+        return -1;
+    }
+    if (connect(fd, address, size) != 0) {
+        *failure = "resolver";
         close(fd);
         return -1;
     }
@@ -105,6 +121,12 @@ Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_setDraining(JNIEnv *env, jobject self
 }
 
 JNIEXPORT void JNICALL
+Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_setKeepAlivePaused(JNIEnv *env, jobject self, jboolean paused)
+{
+    GoSetKeepAlivePaused(paused == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
 Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_setWeight(JNIEnv *env, jobject self, jlong handle, jint weight)
 {
     GoSetWeight(handle, weight);
@@ -131,37 +153,44 @@ Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_cloneStats(JNIEnv *env, jobject self,
 
 JNIEXPORT jstring JNICALL
 Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_connectClone(JNIEnv *env, jobject self, jlong handle,
-                                                  jstring ip, jint port, jbyteArray config,
-                                                  jobject vpn)
+                                                   jstring ip, jint port, jbyteArray config,
+                                                   jboolean key_auth, jbyteArray credential,
+                                                   jbyteArray passphrase, jobject vpn)
 {
     const char *address = (*env)->GetStringUTFChars(env, ip, NULL);
     if (!address)
         return NULL;
-    int fd = open_resolver(env, vpn, address, port);
+    const char *failure = "resolver";
+    int fd = open_resolver(env, vpn, address, port, &failure);
     (*env)->ReleaseStringUTFChars(env, ip, address);
     if (fd < 0) {
         if ((*env)->ExceptionCheck(env))
             return NULL;
-        return (*env)->NewStringUTF(env, "resolver");
+        return (*env)->NewStringUTF(env, failure);
     }
 
-    jsize size = (*env)->GetArrayLength(env, config);
-    if (size <= 0 || size > MAX_CONFIG_BYTES) {
+    jsize config_size = (*env)->GetArrayLength(env, config);
+    jsize credential_size = (*env)->GetArrayLength(env, credential);
+    jsize passphrase_size = (*env)->GetArrayLength(env, passphrase);
+    size_t size = (size_t)config_size + credential_size + passphrase_size;
+    if (config_size <= 0 || size > MAX_CONFIG_BYTES) {
         close(fd);
         return (*env)->NewStringUTF(env, "settings");
     }
     char *payload = malloc(size);
     if (!payload) {
         close(fd);
-        return (*env)->NewStringUTF(env, "config");
+        return (*env)->NewStringUTF(env, "native");
     }
-    (*env)->GetByteArrayRegion(env, config, 0, size, (jbyte *)payload);
-    if ((*env)->ExceptionCheck(env)) {
+    if (!copy_bytes(env, config, config_size, payload) ||
+        !copy_bytes(env, credential, credential_size, payload + config_size) ||
+        !copy_bytes(env, passphrase, passphrase_size, payload + config_size + credential_size)) {
         wipe_and_free(payload, size);
         close(fd);
         return NULL;
     }
-    char *status = GoConnectClone(handle, fd, payload, size);
+    char *status = GoConnectClone(handle, fd, payload, config_size,
+                                  key_auth == JNI_TRUE, credential_size, passphrase_size);
     wipe_and_free(payload, size);
     jstring result = (*env)->NewStringUTF(env, status);
     free(status);

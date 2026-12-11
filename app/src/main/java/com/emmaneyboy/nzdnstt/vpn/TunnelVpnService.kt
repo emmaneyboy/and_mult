@@ -1,7 +1,12 @@
 package com.emmaneyboy.nzdnstt.vpn
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
+import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -11,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -20,6 +26,7 @@ import com.emmaneyboy.nzdnstt.TunnelApplication
 import com.emmaneyboy.nzdnstt.model.CloneRuntime
 import com.emmaneyboy.nzdnstt.model.CloneState
 import com.emmaneyboy.nzdnstt.model.PendingHostKey
+import com.emmaneyboy.nzdnstt.model.SplitTunnelSettings
 import com.emmaneyboy.nzdnstt.model.TunnelConfiguration
 import com.emmaneyboy.nzdnstt.model.TunnelMode
 import com.emmaneyboy.nzdnstt.model.VpnSettings
@@ -30,22 +37,48 @@ class TunnelVpnService : VpnService() {
     private class CloneWorker {
         lateinit var job: Job
         var handle: Long? = null
-        var draining = false
+        var drainStartedAt: Long? = null
     }
 
     private val manager get() = (application as TunnelApplication).clones
     private val notifications by lazy { VpnNotifications(this) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private val deviceIdle = MutableStateFlow(false)
+    private val idleChanges = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            refreshDeviceIdle()
+            if (sessionClones.isNotEmpty()) updateVpn()
+        }
+    }
     private val workers = mutableMapOf<String, CloneWorker>()
     // Includes failed and verification-pending clones until explicitly stopped or deleted.
     private val sessionClones = linkedSetOf<String>()
     private var proxyPassword: String? = null
     private var secondaryDns = false
+    private var splitTunnel = SplitTunnelSettings()
     private var bridge: TunnelBridge? = null
     private var closingBridge: Job? = null
     private var bridgeReady = false
     private var foreground = false
     private var stopping = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(idleChanges, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(idleChanges, filter)
+        }
+        refreshDeviceIdle()
+    }
+
+    private fun refreshDeviceIdle() {
+        val idle = powerManager?.let { it.isDeviceIdleMode && !it.isIgnoringBatteryOptimizations(packageName) } == true
+        if (proxyPassword != null) NativeCore.setKeepAlivePaused(idle)
+        deviceIdle.value = idle
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
@@ -62,17 +95,7 @@ class TunnelVpnService : VpnService() {
                 if (previous.isNotEmpty()) updateVpn(sessionClones.toList().ifEmpty { previous })
             }
             ACTION_DRAIN_CLONE, ACTION_CANCEL_DRAIN -> if (foreground && !stopping) {
-                val draining = intent.action == ACTION_DRAIN_CLONE
-                for (id in intent.getStringArrayListExtra(EXTRA_CLONES).orEmpty()) {
-                    val worker = workers[id] ?: continue
-                    val handle = worker.handle ?: continue
-                    val runtime = manager.runtime.value[id] ?: continue
-                    if (runtime.state == CloneState.RUNNING && NativeCore.setDraining(handle, draining)) {
-                        worker.draining = draining
-                        manager.setRuntime(id, runtime.copy(draining = draining))
-                    }
-                }
-                updateVpn()
+                setDraining(intent.getStringArrayListExtra(EXTRA_CLONES).orEmpty(), intent.action == ACTION_DRAIN_CLONE)
             }
             ACTION_START, ACTION_RESTART -> if (!stopping) {
                 val ids = intent.getStringArrayListExtra(EXTRA_CLONES).orEmpty()
@@ -114,6 +137,8 @@ class TunnelVpnService : VpnService() {
         }
         proxyPassword = password
         secondaryDns = settings.dns2.isNotEmpty()
+        splitTunnel = settings.splitTunnel
+        refreshDeviceIdle()
         scope.launch { manager.configuration.collect { if (it != null) applyConfiguration(it) } }
         scope.launch {
             while (!stopping) {
@@ -180,6 +205,7 @@ class TunnelVpnService : VpnService() {
 
     private fun startClones(ids: List<String>, restart: Boolean) {
         val starters = ids.mapNotNull { id ->
+            if (workers[id]?.drainStartedAt != null) return@mapNotNull null
             if (!restart && (id in workers || manager.runtime.value[id]?.state == CloneState.NEEDS_TRUST)) return@mapNotNull null
             stopClone(id)
             val worker = CloneWorker()
@@ -203,9 +229,27 @@ class TunnelVpnService : VpnService() {
         updateVpn()
     }
 
+    private fun setDraining(ids: List<String>, draining: Boolean) {
+        val previous = sessionClones.toList()
+        for (id in ids) {
+            if (id !in sessionClones) continue
+            val worker = workers[id]
+            val handle = worker?.handle
+            if (worker != null && handle != null && NativeCore.setDraining(handle, draining)) {
+                worker.drainStartedAt = if (draining) worker.drainStartedAt ?: SystemClock.elapsedRealtime() else null
+                manager.runtime.value[id]?.let { manager.setRuntime(id, it.copy(draining = draining)) }
+            } else if (draining && worker?.drainStartedAt == null) {
+                // A pending connection or retry has no relayed traffic to preserve.
+                sessionClones.remove(id)
+                stopClone(id)
+            }
+        }
+        updateVpn(sessionClones.toList().ifEmpty { previous })
+    }
+
     private suspend fun supervise(id: String, worker: CloneWorker) {
         var retriesUsed = 0
-        var lastFailure = "down"
+        var lastFailure = NativeFailure.DOWN
         while (!stopping) {
             val config = manager.configuration.value ?: return
             val clone = config.clones.firstOrNull { it.id == id } ?: return
@@ -217,49 +261,63 @@ class TunnelVpnService : VpnService() {
             }
             if (retriesUsed > settings.retryCount) {
                 manager.setRuntime(id, CloneRuntime(CloneState.FAILED,
-                    detail = "${NativeFailure.fromCode(lastFailure).detail(profile.sshAuth)} Retry limit reached.", resolver = clone.resolver))
+                    detail = "${lastFailure.detail(profile.sshAuth)} Retry limit reached.", resolver = clone.resolver))
                 return
+            }
+            if (deviceIdle.value) {
+                publish(id, CloneRuntime(CloneState.RECONNECTING, detail = IDLE_RETRY_MESSAGE, resolver = clone.resolver))
+                deviceIdle.first { !it }
+                continue
             }
             val handle = NativeCore.addClone(clone.weight)
             worker.handle = handle
-            val connecting = if (retriesUsed == 0) CloneRuntime(CloneState.STARTING) else manager.runtime.value[id]
-                ?: CloneRuntime(CloneState.RECONNECTING)
+            val connecting = if (retriesUsed == 0) CloneRuntime(CloneState.STARTING) else
+                CloneRuntime(CloneState.RECONNECTING, detail = "Retrying ($retriesUsed/${settings.retryCount}).")
             publish(id, connecting.copy(resolver = clone.resolver))
             var status = try {
                 withContext(Dispatchers.IO) { NativeCore.connect(handle, profile, clone.resolver, settings, this@TunnelVpnService) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IllegalArgumentException) {
-                "settings"
+                NativeFailure.RESOLVER_CONFIG.code
+            } catch (_: SecurityException) {
+                NativeFailure.VPN_PROTECTION.code
             } catch (_: LinkageError) {
-                "native"
+                NativeFailure.NATIVE.code
             } catch (_: Exception) {
-                "resolver"
+                NativeFailure.NATIVE.code
             }
 
-            if (status == "ok") {
+            val connected = status == "ok"
+            var drainOutcome: DrainEnd? = null
+            if (connected) {
                 val connectedAt = SystemClock.elapsedRealtime()
-                status = "down"
+                status = NativeFailure.DOWN.code
                 while (!stopping) {
-                    val stats = NativeCore.status(handle) ?: break
+                    val stats = NativeCore.status(handle)
+                    val drainStartedAt = worker.drainStartedAt
+                    if (drainStartedAt != null) {
+                        drainOutcome = drainEnd(SystemClock.elapsedRealtime() - drainStartedAt, stats)
+                        if (drainOutcome != null) break
+                    }
+                    if (stats == null) break
                     if (stats.endReason != null) {
                         status = stats.endReason
                         break
                     }
-                    if (worker.draining && stats.drained) break
                     publish(id, CloneRuntime(CloneState.RUNNING, latencyMs = stats.latencyMs,
                         activeConnections = stats.activeConnections, failurePermille = stats.failurePermille,
                         resolver = clone.resolver, keepAliveEnabled = settings.keepAliveEnabled,
-                        lastKeepAliveMillis = stats.lastKeepAliveMillis, draining = worker.draining))
+                        lastKeepAliveMillis = stats.lastKeepAliveMillis, draining = drainStartedAt != null))
                     if (SystemClock.elapsedRealtime() - connectedAt >= STABLE_CONNECTION_MS &&
                         (!settings.keepAliveEnabled || stats.lastKeepAliveMillis != null)) retriesUsed = 0
                     delay(NATIVE_POLL_MS)
                 }
             }
             release(worker)
-            if (worker.draining) {
+            if (worker.drainStartedAt != null) {
                 sessionClones.remove(id)
-                manager.setRuntime(id, CloneRuntime())
+                manager.setRuntime(id, CloneRuntime(detail = (drainOutcome ?: DrainEnd.DISCONNECTED).detail))
                 return
             }
             val fingerprint = NativeFailure.fingerprint(status)
@@ -270,7 +328,13 @@ class TunnelVpnService : VpnService() {
                 manager.setRuntime(id, CloneRuntime(CloneState.NEEDS_TRUST, pendingHostKey = key, resolver = clone.resolver))
                 return
             }
-            val message = NativeFailure.fromCode(status).detail(profile.sshAuth)
+            val failure = NativeFailure.fromCode(status)
+            if (failure.retryable) {
+                refreshDeviceIdle()
+                // A retry already in flight can fail when Android suspends network access.
+                if (deviceIdle.value && !connected && retriesUsed > 0) retriesUsed--
+            }
+            val message = failure.detail(profile.sshAuth)
             val limit = manager.configuration.value?.settings?.retryCount ?: settings.retryCount
             val wait = retryDelayMillis(status, retriesUsed, limit)
             if (wait == null) {
@@ -278,9 +342,10 @@ class TunnelVpnService : VpnService() {
                 manager.setRuntime(id, CloneRuntime(CloneState.FAILED, detail = detail, resolver = clone.resolver))
                 return
             }
-            lastFailure = status
+            lastFailure = failure
             retriesUsed++
-            publish(id, CloneRuntime(CloneState.RECONNECTING, detail = "$message Retrying ($retriesUsed/$limit).", resolver = clone.resolver))
+            val detail = if (deviceIdle.value) IDLE_RETRY_MESSAGE else "$message Retrying ($retriesUsed/$limit)."
+            publish(id, CloneRuntime(CloneState.RECONNECTING, detail = detail, resolver = clone.resolver))
             withTimeoutOrNull(wait) {
                 manager.configuration.first { (it?.settings?.retryCount ?: 0) < retriesUsed }
             }
@@ -328,13 +393,17 @@ class TunnelVpnService : VpnService() {
         }
         if (state == VpnState.VERIFYING) closeBridge()
         if (running > 0 && bridge == null && workers.isNotEmpty()) openBridge()
-        if (!stopping) show(VpnStatus(state, runningClones = running, drainingClones = runtimes.count { it.draining }))
+        if (!stopping) show(VpnStatus(state, runningClones = running, drainingClones = runtimes.count { it.draining },
+            retriesPaused = state == VpnState.RETRYING && deviceIdle.value))
     }
 
     private fun openBridge() {
         val password = proxyPassword ?: return
         val opened = try {
-            TunnelBridge.start(this, password, notifications.openApp(), secondaryDns)
+            TunnelBridge.start(this, password, notifications.openApp(), secondaryDns, splitTunnel)
+        } catch (_: NoIncludedAppsException) {
+            stopVpn("None of the included apps are available. Select an installed app in Settings → Split tunneling.")
+            return
         } catch (_: LinkageError) {
             stopVpn("The native TUN bridge could not be loaded.")
             return
@@ -408,6 +477,7 @@ class TunnelVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(idleChanges)
         scope.cancel()
         val reconnectIds = sessionClones.toList()
         manager.traffic.endSession()
@@ -433,6 +503,7 @@ class TunnelVpnService : VpnService() {
         private const val NATIVE_POLL_MS = 1_000L
         private const val STABLE_CONNECTION_MS = 60_000L
         private const val TUN_START_MS = 300L
+        private const val IDLE_RETRY_MESSAGE = "Waiting for Android to allow network access (Doze)."
         const val ACTION_START = "com.emmaneyboy.nzdnstt.START"
         const val ACTION_STOP = "com.emmaneyboy.nzdnstt.STOP"
         const val ACTION_RESTART = "com.emmaneyboy.nzdnstt.RESTART"

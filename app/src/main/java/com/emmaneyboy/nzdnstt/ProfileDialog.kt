@@ -59,6 +59,7 @@ internal fun ProfileDialog(
     var key by remember(original.id) { mutableStateOf(original.dnsttServerPublicKey) }
     var username by remember(original.id) { mutableStateOf(original.sshUser) }
     var authentication by remember(original.id) { mutableStateOf(original.sshAuth) }
+    // Credential drafts must stay out of Android's saved instance state.
     var password by remember(original.id) { mutableStateOf("") }
     var privateKey by remember(original.id) { mutableStateOf<String?>(null) }
     var passphrase by remember(original.id) { mutableStateOf("") }
@@ -183,7 +184,8 @@ private fun readSshKey(input: InputStream): String {
         var size = 0
         while (size < data.size) {
             val count = input.read(data, size, data.size - size)
-            if (count <= 0) break
+            if (count == -1) break
+            check(count > 0)
             size += count
         }
         require(size in 1..TunnelProfile.MAX_PRIVATE_KEY_BYTES)

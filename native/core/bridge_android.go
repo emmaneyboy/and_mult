@@ -82,6 +82,11 @@ func GoSetDraining(handle C.int64_t, draining C.int) C.int {
 	return 0
 }
 
+//export GoSetKeepAlivePaused
+func GoSetKeepAlivePaused(paused C.int) {
+	androidClones.SetKeepAlivePaused(paused != 0)
+}
+
 //export GoSetWeight
 func GoSetWeight(handle C.int64_t, weight C.int) {
 	androidClones.SetWeight(int64(handle), int(weight))
@@ -112,32 +117,32 @@ func GoCloneStats(handle C.int64_t, result *C.int64_t) C.int {
 }
 
 //export GoConnectClone
-func GoConnectClone(handle C.int64_t, fd C.int, config *C.char, length C.int) *C.char {
+func GoConnectClone(handle C.int64_t, fd C.int, buffer *C.char, configSize, keyAuth, credentialSize, passphraseSize C.int) *C.char {
 	// FileConn duplicates the socket. Close the JNI descriptor immediately.
 	file := os.NewFile(uintptr(fd), "protected-udp")
 	conn, err := net.FileConn(file)
 	file.Close()
 	if err != nil {
-		return C.CString("resolver")
+		return C.CString("resolver_socket")
 	}
 	udp, ok := conn.(*net.UDPConn)
 	if !ok {
 		conn.Close()
-		return C.CString("resolver")
+		return C.CString("resolver_socket")
 	}
 	var cfg sshpool.Config
-	defer func() {
-		clear(cfg.Password)
-		clear(cfg.PrivateKey)
-		clear(cfg.Passphrase)
-	}()
-	// The C buffer remains valid for this call. JSON decodes credentials into owned byte slices.
-	payload := unsafe.Slice((*byte)(unsafe.Pointer(config)), int(length))
-	err = json.Unmarshal(payload, &cfg)
-	clear(payload)
-	if err != nil {
+	// JNI owns and wipes this buffer. Only SSH settings are decoded as JSON.
+	payload := unsafe.Slice((*byte)(unsafe.Pointer(buffer)), int(configSize)+int(credentialSize)+int(passphraseSize))
+	if err := json.Unmarshal(payload[:configSize], &cfg); err != nil {
 		udp.Close()
-		return C.CString("config")
+		return C.CString("native")
+	}
+	secrets := payload[configSize:]
+	if keyAuth != 0 {
+		cfg.PrivateKey = secrets[:credentialSize]
+		cfg.Passphrase = secrets[credentialSize:]
+	} else {
+		cfg.Password = secrets[:credentialSize]
 	}
 	androidProxy.Lock()
 	running := androidProxy.server != nil && androidProxy.server.Running()

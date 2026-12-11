@@ -31,9 +31,9 @@ type Config struct {
 	Host               string           `json:"host"`
 	DNSTTKey           string           `json:"dnsttKey"`
 	Username           string           `json:"username"`
-	Password           []byte           `json:"password"`
-	PrivateKey         []byte           `json:"privateKey"`
-	Passphrase         []byte           `json:"passphrase"`
+	Password           []byte           `json:"-"`
+	PrivateKey         []byte           `json:"-"`
+	Passphrase         []byte           `json:"-"`
 	Fingerprint        string           `json:"fingerprint"`
 	SendBufferBytes    int              `json:"sendBufferBytes"`
 	ReceiveBufferBytes int              `json:"receiveBufferBytes"`
@@ -44,11 +44,12 @@ type Config struct {
 }
 
 type Pool struct {
-	mu       sync.Mutex
-	nextID   int64
-	clones   map[int64]*sshClone
-	mode     balanceMode
-	sequence uint64
+	mu              sync.Mutex
+	nextID          int64
+	clones          map[int64]*sshClone
+	mode            balanceMode
+	sequence        uint64
+	keepAlivePaused bool
 }
 
 type sshClone struct {
@@ -108,10 +109,23 @@ func (p *Pool) SetDraining(id int64, draining bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	clone := p.clones[id]
-	if clone == nil || clone.client == nil || clone.ctx.Err() != nil {
+	if clone == nil || clone.ctx.Err() != nil {
 		return false
 	}
-	clone.draining = draining
+	if clone.client == nil {
+		// Atomically prevent an in-progress handshake from entering the pool as the
+		// caller stops the clone. There are no relayed flows to wait for yet.
+		if draining {
+			clone.cancel()
+		}
+		return false
+	}
+	if clone.draining != draining {
+		clone.draining = draining
+		if p.mode == balanceWeightedRoundRobin {
+			p.resetRoundRobin()
+		}
+	}
 	return true
 }
 
@@ -150,9 +164,13 @@ func (p *Pool) Stats(id int64) *Statistics {
 	}
 }
 
-// Connect takes ownership of the connected UDP socket, including on failure.
+// Connect takes ownership of the connected UDP socket and clears the credential buffers,
+// including on failure. The caller must pass fresh buffers for each attempt.
 // Results are fixed diagnostic codes; SSH server messages and secrets stay out of the UI and logs.
 func (p *Pool) Connect(id int64, udp *net.UDPConn, config Config, dns [2]string) string {
+	defer clear(config.Password)
+	defer clear(config.PrivateKey)
+	defer clear(config.Passphrase)
 	p.mu.Lock()
 	clone := p.clones[id]
 	p.mu.Unlock()
@@ -184,6 +202,9 @@ func (p *Pool) Connect(id int64, udp *net.UDPConn, config Config, dns [2]string)
 	ctx, cancel := context.WithTimeout(clone.ctx, cloneHandshakeTimeout)
 	defer cancel()
 	session, err := dnstt.Open(ctx, udp, config.Host, config.DNSTTKey)
+	if err != nil && clone.ctx.Err() != nil {
+		return "stopped"
+	}
 	if errors.Is(err, dnstt.ErrConfig) {
 		return "config"
 	}
@@ -193,8 +214,12 @@ func (p *Pool) Connect(id int64, udp *net.UDPConn, config Config, dns [2]string)
 	stopAbort := context.AfterFunc(ctx, session.Abort)
 	defer stopAbort()
 	client, err := openSSH(session, config, auth)
+	clear(config.Password)
 	if err != nil {
 		session.Close()
+		if clone.ctx.Err() != nil {
+			return "stopped"
+		}
 		return sshStatus(err)
 	}
 	// Confirm that the SSH account can forward to at least one VPN DNS upstream before
@@ -202,17 +227,25 @@ func (p *Pool) Connect(id int64, udp *net.UDPConn, config Config, dns [2]string)
 	latency, err := probeDNS(ctx, client, dns)
 	if err != nil {
 		session.Close()
+		if clone.ctx.Err() != nil {
+			return "stopped"
+		}
 		var denied *ssh.OpenChannelError
-		if errors.As(err, &denied) {
+		if errors.As(err, &denied) && denied.Reason == ssh.Prohibited {
 			return "forward"
 		}
-		return "ssh"
+		return "dns_unreachable"
 	}
 	p.mu.Lock()
-	if p.clones[id] != clone || ctx.Err() != nil || !stopAbort() {
+	if p.clones[id] != clone || clone.ctx.Err() != nil {
 		p.mu.Unlock()
 		session.Close()
-		return "ssh"
+		return "stopped"
+	}
+	if ctx.Err() != nil || !stopAbort() {
+		p.mu.Unlock()
+		session.Close()
+		return "dns_unreachable"
 	}
 	clone.client = client
 	if config.MaxFlows != 0 {
@@ -292,7 +325,8 @@ func sshStatus(err error) string {
 	if errors.As(err, &unsupported) {
 		return "algorithms"
 	}
-	if strings.Contains(err.Error(), "ssh: unable to authenticate") {
+	// x/crypto wraps its authentication error once and has no exported type for it.
+	if cause := errors.Unwrap(err); cause != nil && strings.HasPrefix(cause.Error(), "ssh: unable to authenticate, attempted methods ") {
 		return "auth"
 	}
 	return "ssh"
@@ -374,10 +408,12 @@ func (p *Pool) open(ctx context.Context, clone *sshClone, destination string) (n
 	// SSH has no per-channel cancellation packet before OPEN is answered. Keep
 	// the pending slot charged until the server answers or this SSH session ends.
 	go func() {
+		defer func() {
+			p.mu.Lock()
+			clone.opening--
+			p.mu.Unlock()
+		}()
 		conn, err := clone.client.Dial("tcp", destination)
-		p.mu.Lock()
-		clone.opening--
-		p.mu.Unlock()
 		select {
 		case completed <- result{conn, err}:
 		case <-ctx.Done():

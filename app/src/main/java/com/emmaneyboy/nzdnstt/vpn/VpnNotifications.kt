@@ -49,11 +49,11 @@ internal class VpnNotifications(private val context: Context) {
             VpnState.OFF -> "Disconnected"
             VpnState.WAITING -> "Connecting to DNSTT and SSH"
             VpnState.VERIFYING -> "SSH verification needed · open app"
-            VpnState.CONNECTED -> buildString {
+            VpnState.CONNECTED -> if (status.onlyDraining) "Draining · no tunnel accepting new connections" else buildString {
                 append("Connected · ${status.runningClones} ${if (status.runningClones == 1) "tunnel" else "tunnels"}")
                 if (status.drainingClones > 0) append(" · ${status.drainingClones} draining")
             }
-            VpnState.RETRYING -> "Reconnecting · no tunnel is connected"
+            VpnState.RETRYING -> if (status.retriesPaused) "Waiting for network (Doze)" else "Reconnecting · no tunnel is connected"
             VpnState.STOPPING -> "Disconnecting"
         }
         val builder = Notification.Builder(context, CHANNEL)

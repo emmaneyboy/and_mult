@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.emmaneyboy.nzdnstt.model.CloneRuntime
 import com.emmaneyboy.nzdnstt.model.CloneState
+import com.emmaneyboy.nzdnstt.model.SplitTunnelMode
 import com.emmaneyboy.nzdnstt.model.SshCipher
 import com.emmaneyboy.nzdnstt.model.TunnelMode
 import com.emmaneyboy.nzdnstt.model.VpnSettings
@@ -65,6 +66,8 @@ internal fun SettingsPage(
     var compression by rememberSaveable(settings) { mutableStateOf(settings.sshCompression) }
     var cipher by rememberSaveable(settings) { mutableStateOf(settings.sshCipher) }
     var flowLimit by rememberSaveable(settings) { mutableStateOf(settings.maxFlowsPerClone.toString()) }
+    var splitTunnel by remember(settings.splitTunnel) { mutableStateOf(settings.splitTunnel) }
+    var showAppPicker by remember { mutableStateOf(false) }
     val draft = VpnSettings(
         tunnelMode = tunnelMode,
         retryCount = retryCount.toIntOrNull() ?: -1,
@@ -79,7 +82,8 @@ internal fun SettingsPage(
         dns2 = dns2.trim(),
         sshCompression = compression,
         sshCipher = cipher,
-        maxFlowsPerClone = flowLimit.toIntOrNull() ?: 0
+        maxFlowsPerClone = flowLimit.toIntOrNull() ?: 0,
+        splitTunnel = splitTunnel
     )
     val monitored = runtime.values.filter { it.state == CloneState.RUNNING && it.keepAliveEnabled }
     val latest = monitored.mapNotNull { it.lastKeepAliveMillis }.maxOrNull()
@@ -139,6 +143,33 @@ internal fun SettingsPage(
                 }
             }
             item {
+                SettingsCard("Split tunneling") {
+                    Column(Modifier.selectableGroup()) {
+                        for (mode in SplitTunnelMode.entries) {
+                            Row(Modifier.fillMaxWidth().selectable(splitTunnel.mode == mode, enabled = !busy,
+                                role = Role.RadioButton, onClick = { splitTunnel = splitTunnel.copy(mode = mode) }).padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RadioButton(selected = splitTunnel.mode == mode, onClick = null, enabled = !busy)
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                    Text(when (splitTunnel.mode) {
+                        SplitTunnelMode.OFF -> "All apps use the VPN."
+                        SplitTunnelMode.INCLUDE -> "Only the selected apps use the VPN. Select at least one app."
+                        SplitTunnelMode.EXCLUDE -> if (splitTunnel.packages.isEmpty()) "No apps are excluded. All apps use the VPN."
+                            else "The selected apps bypass the VPN. All other apps use it."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    if (splitTunnel.mode != SplitTunnelMode.OFF) {
+                        OutlinedButton(enabled = !busy, onClick = { showAppPicker = true }) {
+                            Text("Select apps (${splitTunnel.packages.size})")
+                        }
+                    }
+                    Text("Save changes, then disconnect and reconnect the VPN to apply them.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item {
                 SettingsCard("SSH transport") {
                     SshCipherSetting(cipher, !busy) { cipher = it }
                     SettingSwitch("Enable SSH compression", compression, !busy) { compression = it }
@@ -149,12 +180,16 @@ internal fun SettingsPage(
             item {
                 SettingsCard("Keep alive") {
                     SettingSwitch("Check tunnel health", keepAlive, !busy) { keepAlive = it }
-                    NumberSetting("Check interval (seconds)", interval, { interval = it }, "5–900 seconds. Default: 25.", !busy)
-                    NumberSetting("Response timeout (seconds)", timeout, { timeout = it }, "1–60 seconds. Default: 20.", !busy)
-                    OutlinedButton(enabled = !busy && keepAlive && interval != "120", onClick = { interval = "120" }) {
+                    NumberSetting("Check interval (seconds)", interval, { interval = it },
+                        "${VpnSettings.MIN_KEEP_ALIVE_INTERVAL}–${VpnSettings.MAX_KEEP_ALIVE_INTERVAL} seconds. Default: ${VpnSettings.DEFAULT_KEEP_ALIVE_INTERVAL}.", !busy)
+                    NumberSetting("Response timeout (seconds)", timeout, { timeout = it },
+                        "${VpnSettings.MIN_KEEP_ALIVE_TIMEOUT}–${VpnSettings.MAX_KEEP_ALIVE_TIMEOUT} seconds. Default: ${VpnSettings.DEFAULT_KEEP_ALIVE_TIMEOUT}.", !busy)
+                    val batteryFriendly = VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL.toString()
+                    OutlinedButton(enabled = !busy && keepAlive && interval != batteryFriendly, onClick = { interval = batteryFriendly }) {
                         Text("Use battery-friendly interval")
                     }
-                    Text("Android can defer network access in Doze. A 120-second interval reduces probe activity while idle.",
+                    Text("When Android restricts network access in Doze, new probes and retries wait. " +
+                        "A $batteryFriendly-second interval reduces probe activity while the network is available.",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(target, { target = it }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         label = { Text("Forwarding target (optional IP[:port])") },
@@ -174,6 +209,12 @@ internal fun SettingsPage(
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
+        }
+    }
+    if (showAppPicker) {
+        SplitTunnelAppsDialog(splitTunnel.packages, close = { showAppPicker = false }) { selected ->
+            splitTunnel = splitTunnel.copy(packages = selected)
+            showAppPicker = false
         }
     }
 }

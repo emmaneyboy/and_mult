@@ -279,6 +279,7 @@ internal fun ProfilesPage(
     edit: (TunnelProfile) -> Unit,
     addClones: (TunnelProfile) -> Unit,
     startClones: (List<String>) -> Unit,
+    clearClones: (TunnelProfile) -> Unit,
     reassign: (TunnelProfile) -> Unit,
     forgetKey: (TunnelProfile) -> Unit,
     delete: (TunnelProfile) -> Unit,
@@ -318,6 +319,7 @@ internal fun ProfilesPage(
                             add(MenuAction("Start profile clones", commandsEnabled && clones.isNotEmpty() && profile.sshPassword.isNotEmpty()) {
                                 startClones(clones.map { it.id })
                             })
+                            add(MenuAction("Clear all clones", clones.isNotEmpty()) { clearClones(profile) })
                             add(MenuAction("Reassign resolvers", profile.dnsttResolvers.size > 1 && clones.isNotEmpty()) { reassign(profile) })
                             add(MenuAction("Export profile", fileActionsEnabled) { exportFile(profile.id) })
                             if (profile.sshFingerprint.isNotEmpty()) add(MenuAction("Forget SSH key") { forgetKey(profile) })

@@ -107,6 +107,10 @@ class CloneManager(context: Context) {
         config.copy(clones = config.clones.filterNot { it.id in ids })
     }
 
+    suspend fun clearProfileClones(profileId: String) = update("Cleared a profile's clones.") { config ->
+        config.copy(clones = config.clones.filterNot { it.profileId == profileId })
+    }
+
     suspend fun setWeight(id: String, weight: Int) = update("Updated clone weight.") { config ->
         require(weight in 1..100) { "Weight must be between 1 and 100." }
         config.copy(clones = config.clones.map { if (it.id == id) it.copy(weight = weight) else it })

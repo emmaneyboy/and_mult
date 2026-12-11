@@ -22,6 +22,7 @@ import org.example.dnstt.model.CloneState
 import org.example.dnstt.model.PendingHostKey
 import org.example.dnstt.model.TunnelConfiguration
 import org.example.dnstt.model.TunnelMode
+import org.example.dnstt.model.VpnSettings
 import org.example.dnstt.model.VpnState
 import org.example.dnstt.model.VpnStatus
 
@@ -38,6 +39,7 @@ class TunnelVpnService : VpnService() {
     // Includes failed and verification-pending clones until explicitly stopped or deleted.
     private val sessionClones = linkedSetOf<String>()
     private var proxyPassword: String? = null
+    private var secondaryDns = false
     private var bridge: TunnelBridge? = null
     private var closingBridge: Job? = null
     private var bridgeReady = false
@@ -60,7 +62,7 @@ class TunnelVpnService : VpnService() {
             }
             ACTION_START, ACTION_RESTART -> if (!stopping) {
                 val ids = intent.getStringArrayListExtra(EXTRA_CLONES).orEmpty()
-                if (startProxy(ids)) requestClones(ids, restart = intent.action == ACTION_RESTART)
+                if (prepareVpn(ids)) requestClones(ids, restart = intent.action == ACTION_RESTART)
             }
             ACTION_RESTART_SESSION -> if (foreground && !stopping && sessionClones.isNotEmpty()) {
                 requestClones(sessionClones.toList(), restart = true)
@@ -71,8 +73,8 @@ class TunnelVpnService : VpnService() {
         return START_NOT_STICKY
     }
 
-    private fun startProxy(reconnectIds: List<String>): Boolean {
-        if (foreground) return proxyPassword != null
+    private fun prepareVpn(reconnectIds: List<String>): Boolean {
+        if (foreground) return true
         val status = VpnStatus(VpnState.WAITING)
         notifications.createChannel()
         startForeground(VpnNotifications.ID, notifications.build(status))
@@ -83,7 +85,12 @@ class TunnelVpnService : VpnService() {
             stopVpn("Android VPN permission is required.", reconnectIds)
             return false
         }
-        val password = try { NativeCore.startProxy() } catch (_: LinkageError) {
+        return true
+    }
+
+    private fun startProxy(settings: VpnSettings, reconnectIds: List<String>): Boolean {
+        if (proxyPassword != null) return true
+        val password = try { NativeCore.startProxy(settings.dns1, settings.dns2) } catch (_: LinkageError) {
             stopVpn("The native DNSTT library could not be loaded.", reconnectIds)
             return false
         }
@@ -92,12 +99,13 @@ class TunnelVpnService : VpnService() {
             return false
         }
         proxyPassword = password
+        secondaryDns = settings.dns2.isNotEmpty()
         scope.launch { manager.configuration.collect { if (it != null) applyConfiguration(it) } }
         scope.launch {
             while (!stopping) {
                 delay(1000)
                 if (stopping) break
-                sampleTraffic()
+                manager.traffic.sample()
                 if (!NativeCore.proxyRunning() || (bridgeReady && bridge?.running != true)) {
                     stopVpn("The VPN data path stopped unexpectedly. Restart to try again.")
                 }
@@ -120,6 +128,7 @@ class TunnelVpnService : VpnService() {
                 if (sessionClones.isEmpty()) stopVpn("Create a clone before connecting.")
                 return@launch
             }
+            if (!startProxy(config.settings, chosen)) return@launch
             if (config.settings.tunnelMode == TunnelMode.SINGLE) retainClones(chosen)
             sessionClones.addAll(chosen)
             startClones(chosen, restart)
@@ -256,13 +265,13 @@ class TunnelVpnService : VpnService() {
     private fun failureDetail(status: String) = when (status) {
         "resolver" -> "Could not open the UDP resolver on the current network."
         "config" -> "The DNSTT domain or public key is invalid."
-        "settings" -> "The buffer or keep-alive settings are invalid."
+        "settings" -> "The VPN connection settings are invalid."
         "buffers" -> "Could not configure the UDP socket buffers."
         "dnstt" -> "DNSTT handshake failed. Check the UDP resolver, domain and DNSTT public key."
-        "algorithms" -> "The SSH server does not offer a compatible secure algorithm."
+        "algorithms" -> "No compatible SSH algorithm. If you selected a cipher, try Automatic in Settings."
         "ssh" -> "SSH handshake failed. Check that the DNSTT server forwards to SSH."
         "auth" -> "SSH rejected password login. Check the username, password and server settings."
-        "forward" -> "SSH could not forward TCP to 1.1.1.1:53. Check TCP forwarding and DNS access on the SSH server."
+        "forward" -> "SSH could not reach a configured VPN DNS server. Check the DNS settings and TCP forwarding on the SSH server."
         "changed" -> "SSH host key changed. Verify it with your provider before resetting trust in the profile."
         "keepalive" -> "The keep-alive check failed. Check the tunnel and any configured forwarding target."
         else -> "The SSH tunnel disconnected."
@@ -313,7 +322,7 @@ class TunnelVpnService : VpnService() {
     private fun openBridge() {
         val password = proxyPassword ?: return
         val opened = try {
-            TunnelBridge.start(this, password, notifications.openApp())
+            TunnelBridge.start(this, password, notifications.openApp(), secondaryDns)
         } catch (_: LinkageError) {
             stopVpn("The native TUN bridge could not be loaded.")
             return
@@ -329,9 +338,9 @@ class TunnelVpnService : VpnService() {
                 stopVpn("The native TUN worker did not start.")
                 return@launch
             }
-            manager.traffic.beginSession()
+            manager.traffic.beginSession { opened.takeIf { it.running }?.traffic() }
             bridgeReady = true
-            sampleTraffic()
+            manager.traffic.sample()
             updateVpn()
         }
     }
@@ -339,7 +348,7 @@ class TunnelVpnService : VpnService() {
     private fun closeBridge(): Job? {
         closingBridge?.let { return it }
         val closing = bridge ?: return null
-        finishTraffic()
+        manager.traffic.endSession()
         bridgeReady = false
         val job = scope.launch(start = CoroutineStart.LAZY) {
             withContext(Dispatchers.IO) { runCatching { closing.close() } }
@@ -382,15 +391,6 @@ class TunnelVpnService : VpnService() {
         proxyPassword = null
     }
 
-    private fun sampleTraffic() {
-        bridge?.takeIf { bridgeReady && it.running }?.let { manager.traffic.sample(it.traffic()) }
-    }
-
-    private fun finishTraffic() {
-        sampleTraffic()
-        manager.traffic.endSession()
-    }
-
     override fun onRevoke() {
         scope.launch { stopVpn("Android VPN permission was revoked.") }
     }
@@ -398,7 +398,7 @@ class TunnelVpnService : VpnService() {
     override fun onDestroy() {
         scope.cancel()
         val reconnectIds = sessionClones.toList()
-        finishTraffic()
+        manager.traffic.endSession()
         clearSessionClones()
         runCatching { bridge?.close() }
         releaseProxy()

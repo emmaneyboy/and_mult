@@ -18,9 +18,9 @@ For a distributable APK, set repository Actions secrets `ANDROID_KEYSTORE_BASE64
 
 ## Connect and manage clones
 
-1. In **Profiles**, create a profile with one or more **UDP resolver IPs**, the **DNSTT tunnel domain** such as `t.example.com`, its **64-character hex public key** from `server.pub`, and your **SSH username and password**. Separate resolvers with commas or newlines; port 53 is the default. Custom ports use `8.8.8.8:53` or `[2001:4860:4860::8888]:53` format. The DNSTT server must forward to SSH, which must allow TCP forwarding, including TCP access to `1.1.1.1:53` for Android DNS.
+1. In **Profiles**, create a profile with one or more **UDP resolver IPs**, the **DNSTT tunnel domain** such as `t.example.com`, its **64-character hex public key** from `server.pub`, and your **SSH username and password**. Separate resolvers with commas or newlines; port 53 is the default. Custom ports use `8.8.8.8:53` or `[2001:4860:4860::8888]:53` format. The DNSTT server must forward to SSH, which needs TCP access to the configured VPN DNS servers (`1.1.1.1:53` by default).
 2. Choose **Add clones**, then **Connect VPN** on the overview or **Start** on one clone. The overview selects clones whose profiles have passwords, according to **Settings → DNSTT tunnels**. Grant Android VPN permission. On first use, choose **Verify key** on a clone and compare the displayed SSH fingerprint with your provider. After you trust it, the app resumes clones waiting for that profile's key. The fingerprint verifies the SSH server; your password logs in.
-3. In **Clones**, use **Select clones** to start, stop, restart, or delete several clones at once. The profile filter scopes **Select all shown**. The menu on each clone offers **Restart**, **Duplicate**, **Change weight**, and **Delete clone**. Up to 32 clones can be saved across profiles.
+3. In **Clones**, use **Select clones** to start, stop, restart, or delete several clones at once. The profile filter scopes **Select all shown**. The menu on each clone offers **Restart**, **Duplicate**, **Change weight**, and **Delete clone**. In **Profiles**, the profile menu's **Clear all clones** stops and removes that profile's clones after confirmation. Up to 32 clones can be saved across profiles.
 
 ### Resolver assignment and load balancing
 
@@ -32,6 +32,8 @@ In Multiple mode, change the routing policy under **Overview → Load balancing*
 
 - **VPN notifications:** Allow notifications on Android 13 or later to see the VPN state and the **Stop** and **Restart** actions in the notification area. Restart reconnects the selected clones. **Keep disconnected status** leaves a dismissible notification that can restart the same selection, without leaving the VPN running.
 - **DNSTT tunnels:** **Single** keeps one clone active; select a clone's **Start** button to switch to it. **Multiple** runs the selected clones together. Set how many automatic retries each clone gets after a retryable failure (default 3, `0` disables retries). Android's VPN interface closes and normal routing resumes after the last clone stops or runs out of retries. Waiting for SSH verification does not keep an otherwise idle VPN interface open.
+- **VPN DNS:** Set **DNS 1** and an optional **DNS 2** for Android DNS over SSH. Both accept numeric IPv4 or IPv6 addresses with port 53 by default. The VPN applies new DNS settings when you disconnect and reconnect.
+- **SSH transport:** Use **Automatic** cipher negotiation or select ChaCha20-Poly1305 or an AES cipher supported by your SSH server. **Enable SSH compression** (off by default) negotiates compression after login when supported. Cipher and compression changes apply on the next clone connection or **Restart**.
 - **Keep alive:** Checks SSH every 25 seconds by default, with a 20-second timeout. Set an optional numeric forwarding target such as `1.1.1.1:443` (or `[2001:db8::1]:443`) to check whether the clone can open a TCP forward through SSH. The probe sends no application data. A failed check triggers the configured retry policy. Settings and running clone cards show successful checks.
 - **DNSTT socket buffers:** Send and receive sizes default to **32,768 bytes each**. These are the UDP socket buffer requests for each clone; Android may adjust the effective sizes. Buffer and keep-alive changes apply on the next clone connection or **Restart**.
 
@@ -39,7 +41,7 @@ In Multiple mode, change the routing policy under **Overview → Load balancing*
 
 - **Profiles → Import / Export all**, or **Export profile** from a profile's menu, opens Android's file picker. Profile JSON contains connection settings, the resolver pool, its assignment policy, and the default weight. SSH passwords and trusted SSH fingerprints stay on the device. Imports create new profiles; add their passwords before connecting. Saved profiles and clone definitions are encrypted on-device.
 - **Logs** shows the latest 250 connection and management events while the app process is running. **Capture activity** disables new entries, and **Clear logs** removes existing ones. Logs exclude credentials, keys, and traffic destinations.
-- **Overview → Traffic** shows download and upload totals for the current or most recent session and for all sessions combined. It counts bytes at the Android VPN interface and saves totals periodically and on disconnect.
+- **Overview → Traffic** shows download and upload totals for the current or most recent session and for all sessions combined. **Reset traffic** clears both sets of totals and can be used while connected. The app counts bytes at the Android VPN interface and saves totals periodically and on disconnect.
 
 ## Traffic support and verification
 

@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,8 @@ type cloneConfig struct {
 	Fingerprint        string           `json:"fingerprint"`
 	SendBufferBytes    int              `json:"sendBufferBytes"`
 	ReceiveBufferBytes int              `json:"receiveBufferBytes"`
+	Cipher             string           `json:"cipher"`
+	Compression        bool             `json:"compression"`
 	KeepAlive          *keepAliveConfig `json:"keepAlive"`
 }
 
@@ -102,7 +105,7 @@ func (p *clonePool) stats(id int64) []int64 {
 
 // connect takes ownership of the connected UDP socket, including on failure.
 // Results are fixed diagnostic codes; SSH server messages and secrets stay out of the UI and logs.
-func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) string {
+func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig, dns dnsUpstreams) string {
 	p.mu.Lock()
 	clone := p.clones[id]
 	p.mu.Unlock()
@@ -113,7 +116,8 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 	keepAlive, valid := resolveKeepAlive(config.KeepAlive)
 	send := udpBufferSize(config.SendBufferBytes)
 	receive := udpBufferSize(config.ReceiveBufferBytes)
-	if !valid || send == 0 || receive == 0 {
+	if !valid || send == 0 || receive == 0 ||
+		(config.Cipher != "" && !slices.Contains(ssh.SupportedAlgorithms().Ciphers, config.Cipher)) {
 		udp.Close()
 		return "settings"
 	}
@@ -141,12 +145,9 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 		session.close()
 		return sshStatus(err)
 	}
-	// Confirm that the SSH account can forward to Android's DNS relay before
+	// Confirm that the SSH account can forward to at least one VPN DNS upstream before
 	// admitting the clone to the pool or establishing the Android TUN.
-	started := time.Now()
-	probeCtx, cancelProbe := context.WithTimeout(ctx, channelOpenTimeout)
-	probe, err := client.DialContext(probeCtx, "tcp", remoteDNS)
-	cancelProbe()
+	latency, err := dns.probe(ctx, client)
 	if err != nil {
 		session.close()
 		var denied *ssh.OpenChannelError
@@ -155,9 +156,6 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 		}
 		return "ssh"
 	}
-	latency := float64(max(1, time.Since(started).Milliseconds()))
-	probe.Close()
-
 	p.mu.Lock()
 	if p.clones[id] != clone || ctx.Err() != nil || !stopAbort() {
 		p.mu.Unlock()
@@ -165,7 +163,7 @@ func (p *clonePool) connect(id int64, udp *net.UDPConn, config cloneConfig) stri
 		return "ssh"
 	}
 	clone.client = client
-	clone.latencyMs = latency
+	clone.latencyMs = float64(max(1, latency.Milliseconds()))
 	clone.endReason = cloneRunning
 	if p.mode == balanceWeightedRoundRobin {
 		p.resetRoundRobin()
@@ -199,11 +197,15 @@ func openSSH(session *dnsttSession, config cloneConfig) (*ssh.Client, error) {
 	}
 	pinned := config.Fingerprint
 	algorithms := ssh.SupportedAlgorithms()
+	if config.Cipher != "" {
+		algorithms.Ciphers = []string{config.Cipher}
+	}
 	sshConfig := &ssh.ClientConfig{
 		Config: ssh.Config{
 			KeyExchanges: algorithms.KeyExchanges,
 			Ciphers:      algorithms.Ciphers,
 			MACs:         algorithms.MACs,
+			Compression:  config.Compression,
 		},
 		User:              config.Username,
 		Auth:              []ssh.AuthMethod{ssh.Password(config.Password)},

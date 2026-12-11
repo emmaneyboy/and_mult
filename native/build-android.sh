@@ -25,9 +25,10 @@ git -C "$hev" submodule update --init --recursive --depth=1
 install -m 0644 "$work/libs/arm64-v8a/libhev-socks5-tunnel.so" "$abi_dir/"
 
 cd "$root/native/core"
+bash "$root/native/ssh/prepare.sh" "$work"
 export GOOS=android GOARCH=arm64 CGO_ENABLED=1
 export CC="$toolchain/aarch64-linux-android26-clang"
-go build -mod=readonly -trimpath -buildmode=c-shared \
+go build -mod=readonly -modfile="$work/core.mod" -trimpath -buildmode=c-shared \
     -ldflags='-s -w -linkmode=external -extldflags=-Wl,-z,max-page-size=16384,-z,common-page-size=16384' \
     -o "$work/libdnstt_core.so" .
 install -m 0644 "$work/libdnstt_core.so" "$abi_dir/"
@@ -51,7 +52,7 @@ grep -q ' JNI_OnLoad$' "$work/hev-symbols"
 
 install -D "$(go env GOROOT)/LICENSE" "$licenses/go/LICENSE"
 install -D "$(go env GOROOT)/PATENTS" "$licenses/go/PATENTS"
-go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . \
+go list -mod=readonly -modfile="$work/core.mod" -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . \
     | sort -u > "$work/modules"
 while IFS='|' read -r module directory; do
     if [[ -n "$module" ]]; then

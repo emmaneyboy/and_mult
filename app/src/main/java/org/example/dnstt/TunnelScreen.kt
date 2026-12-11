@@ -222,6 +222,12 @@ internal fun TunnelScreen(
                                 val traffic by manager.traffic.statistics.collectAsStateWithLifecycle()
                                 Dashboard(config, vpn, runtime, traffic, connect = { command(ACTION_START, it) },
                                     disconnect = { command(ACTION_STOP, emptyList()) },
+                                    resetTraffic = {
+                                        dialog = TunnelDialog.Confirm("Reset traffic statistics?",
+                                            "Clear the session and all-time upload and download totals.", "Reset") {
+                                            manager.traffic.reset()
+                                        }
+                                    },
                                     openSetup = { page = if (config.profiles.any { it.sshPassword.isNotEmpty() }) Page.CLONES else Page.PROFILES },
                                     changeBalancing = { dialog = TunnelDialog.ChooseBalancing })
                             }
@@ -248,7 +254,12 @@ internal fun TunnelScreen(
                             Page.PROFILES -> ProfilesPage(config, commandsEnabled, fileActionsEnabled = !busy,
                                 create = ::newProfile, edit = { dialog = TunnelDialog.Profile(it, editing = true) },
                                 addClones = { addClones(it.id) }, startClones = { command(ACTION_START, it) },
-                                reassign = { profile ->
+                                clearClones = { profile ->
+                                    dialog = TunnelDialog.Confirm("Clear all clones for ${profile.name}?",
+                                        "All its clones will be stopped and removed. The profile will be kept.", "Clear clones") {
+                                        manager.clearProfileClones(profile.id)
+                                    }
+                                }, reassign = { profile ->
                                     dialog = TunnelDialog.Confirm("Reassign resolvers?",
                                         "This applies the profile's ${profile.resolverAssignment.label.lowercase()} policy to its saved clones. " +
                                             "Running clones use their new resolver when they next connect.", "Reassign") {

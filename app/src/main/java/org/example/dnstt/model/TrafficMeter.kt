@@ -18,6 +18,9 @@ internal class TrafficMeter(context: Context) {
     private val current = MutableStateFlow(TrafficStatistics())
     val statistics = current.asStateFlow()
     private var previousTotal = TrafficBytes()
+    private var counterSource: (() -> TrafficBytes?)? = null
+    private var lastCounters = TrafficBytes()
+    private var resetBaseline = TrafficBytes()
     private var lastSaved = 0L
 
     fun readSaved() = TrafficStatistics(
@@ -29,29 +32,49 @@ internal class TrafficMeter(context: Context) {
         current.value = saved
     }
 
-    fun beginSession() {
+    fun beginSession(readCounters: () -> TrafficBytes?) {
+        counterSource = readCounters
+        lastCounters = TrafficBytes()
+        resetBaseline = TrafficBytes()
         previousTotal = current.value.total
         current.value = TrafficStatistics(total = previousTotal, active = true)
         lastSaved = SystemClock.elapsedRealtime()
     }
 
-    fun sample(counters: TrafficBytes) {
-        val stats = current.value
-        if (!stats.active) return
-        // The native counters reset when the TUN worker exits. Retain the last sample.
-        val session = TrafficBytes(maxOf(stats.session.uploaded, counters.uploaded),
-            maxOf(stats.session.downloaded, counters.downloaded))
+    fun sample() {
+        if (!refreshCounters()) return
+        val session = TrafficBytes(lastCounters.uploaded - resetBaseline.uploaded,
+            lastCounters.downloaded - resetBaseline.downloaded)
         val total = TrafficBytes(previousTotal.uploaded + session.uploaded, previousTotal.downloaded + session.downloaded)
         val sampled = TrafficStatistics(session, total, active = true)
         current.value = sampled
         if (SystemClock.elapsedRealtime() - lastSaved >= SAVE_INTERVAL_MS) save(sampled)
     }
 
+    fun reset() {
+        refreshCounters()
+        resetBaseline = lastCounters
+        previousTotal = TrafficBytes()
+        val cleared = TrafficStatistics(active = current.value.active)
+        save(cleared)
+        current.value = cleared
+    }
+
     fun endSession() {
+        if (counterSource == null) return
+        sample()
+        counterSource = null
         val stats = current.value
-        if (!stats.active) return
         save(stats)
         current.value = stats.copy(active = false)
+    }
+
+    private fun refreshCounters(): Boolean {
+        val counters = counterSource?.invoke() ?: return false
+        // The native counters reset when the TUN worker exits. Retain the last raw sample.
+        lastCounters = TrafficBytes(maxOf(lastCounters.uploaded, counters.uploaded),
+            maxOf(lastCounters.downloaded, counters.downloaded))
+        return true
     }
 
     private fun save(stats: TrafficStatistics) {

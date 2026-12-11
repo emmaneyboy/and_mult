@@ -21,13 +21,13 @@ var androidProxy struct {
 }
 
 //export GoStartProxy
-func GoStartProxy() *C.char {
+func GoStartProxy(dns1, dns2 *C.char) *C.char {
 	androidProxy.Lock()
 	defer androidProxy.Unlock()
 	if androidProxy.server != nil {
 		return nil
 	}
-	server, err := startProxy(loopbackProxy, &androidClones)
+	server, err := startProxy(loopbackProxy, &androidClones, dnsUpstreams{C.GoString(dns1), C.GoString(dns2)})
 	if err != nil {
 		return nil
 	}
@@ -108,5 +108,12 @@ func GoConnectClone(handle C.int64_t, fd C.int, config *C.char, length C.int) *C
 		udp.Close()
 		return C.CString("config")
 	}
-	return C.CString(androidClones.connect(int64(handle), udp, cfg))
+	androidProxy.Lock()
+	server := androidProxy.server
+	androidProxy.Unlock()
+	if server == nil {
+		udp.Close()
+		return C.CString("stopped")
+	}
+	return C.CString(server.pool.connect(int64(handle), udp, cfg, server.dns))
 }

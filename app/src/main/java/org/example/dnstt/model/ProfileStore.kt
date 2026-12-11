@@ -106,6 +106,10 @@ private fun encodeSettings(settings: VpnSettings): JSONObject = JSONObject()
     .put("sendBufferBytes", settings.sendBufferBytes)
     .put("receiveBufferBytes", settings.receiveBufferBytes)
     .put("showDisconnectedNotification", settings.showDisconnectedNotification)
+    .put("dns1", settings.dns1)
+    .put("dns2", settings.dns2)
+    .put("sshCompression", settings.sshCompression)
+    .put("sshCipher", settings.sshCipher.name)
 
 private fun decodeSettings(record: JSONObject?): VpnSettings {
     val defaults = VpnSettings()
@@ -119,6 +123,10 @@ private fun decodeSettings(record: JSONObject?): VpnSettings {
         keepAliveTarget = record.optString("keepAliveTarget", defaults.keepAliveTarget),
         sendBufferBytes = record.optInt("sendBufferBytes", defaults.sendBufferBytes),
         receiveBufferBytes = record.optInt("receiveBufferBytes", defaults.receiveBufferBytes),
-        showDisconnectedNotification = record.optBoolean("showDisconnectedNotification", defaults.showDisconnectedNotification)
+        showDisconnectedNotification = record.optBoolean("showDisconnectedNotification", defaults.showDisconnectedNotification),
+        dns1 = record.optString("dns1", defaults.dns1),
+        dns2 = record.optString("dns2", defaults.dns2),
+        sshCompression = record.optBoolean("sshCompression", defaults.sshCompression),
+        sshCipher = SshCipher.entries.firstOrNull { it.name == record.optString("sshCipher") } ?: defaults.sshCipher
     )
 }

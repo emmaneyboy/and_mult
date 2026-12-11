@@ -9,7 +9,7 @@ import org.json.JSONObject
 internal object NativeCore {
     init { System.loadLibrary("dnstt_core") }
 
-    external fun startProxy(): String?
+    external fun startProxy(dns1: String, dns2: String): String?
     external fun proxyRunning(): Boolean
     external fun stopProxy()
     external fun addClone(weight: Int): Long
@@ -38,6 +38,8 @@ internal object NativeCore {
             .put("fingerprint", profile.sshFingerprint)
             .put("sendBufferBytes", settings.sendBufferBytes)
             .put("receiveBufferBytes", settings.receiveBufferBytes)
+            .put("cipher", settings.sshCipher.algorithm)
+            .put("compression", settings.sshCompression)
             .put("keepAlive", JSONObject().put("enabled", settings.keepAliveEnabled)
                 .put("intervalSeconds", settings.keepAliveIntervalSeconds)
                 .put("timeoutSeconds", settings.keepAliveTimeoutSeconds)

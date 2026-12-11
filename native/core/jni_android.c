@@ -43,9 +43,19 @@ static int open_resolver(JNIEnv *env, jobject vpn, const char *ip, int port)
 }
 
 JNIEXPORT jstring JNICALL
-Java_org_example_dnstt_vpn_NativeCore_startProxy(JNIEnv *env, jobject self)
+Java_org_example_dnstt_vpn_NativeCore_startProxy(JNIEnv *env, jobject self, jstring dns1, jstring dns2)
 {
-    char *password = GoStartProxy();
+    const char *primary = (*env)->GetStringUTFChars(env, dns1, NULL);
+    if (!primary)
+        return NULL;
+    const char *secondary = (*env)->GetStringUTFChars(env, dns2, NULL);
+    if (!secondary) {
+        (*env)->ReleaseStringUTFChars(env, dns1, primary);
+        return NULL;
+    }
+    char *password = GoStartProxy((char *)primary, (char *)secondary);
+    (*env)->ReleaseStringUTFChars(env, dns2, secondary);
+    (*env)->ReleaseStringUTFChars(env, dns1, primary);
     if (!password)
         return NULL;
     jstring result = (*env)->NewStringUTF(env, password);

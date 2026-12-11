@@ -31,6 +31,10 @@ class ProfileFilesTest {
         assertEquals(VpnSettings(), configuration.settings)
         assertEquals(32_768, configuration.settings.sendBufferBytes)
         assertEquals(32_768, configuration.settings.receiveBufferBytes)
+        assertEquals("1.1.1.1:53", configuration.settings.dns1)
+        assertEquals("", configuration.settings.dns2)
+        assertFalse(configuration.settings.sshCompression)
+        assertEquals(SshCipher.AUTOMATIC, configuration.settings.sshCipher)
     }
 
     @Test
@@ -39,13 +43,16 @@ class ProfileFilesTest {
             {"profiles":[],"clones":[],"vpnSettings":{
               "tunnelMode":"SINGLE","retryCount":0,"keepAliveEnabled":false,"keepAliveIntervalSeconds":60,
               "keepAliveTimeoutSeconds":8,"keepAliveTarget":"192.0.2.53:443","sendBufferBytes":65536,
-              "receiveBufferBytes":131072,"showDisconnectedNotification":false
+              "receiveBufferBytes":131072,"showDisconnectedNotification":false,
+              "dns1":"192.0.2.53:5353","dns2":"[2001:db8::53]:53","sshCompression":true,"sshCipher":"CHACHA20_POLY1305"
             }}
         """.trimIndent()))
 
         assertEquals(VpnSettings(tunnelMode = TunnelMode.SINGLE, retryCount = 0, keepAliveEnabled = false,
             keepAliveIntervalSeconds = 60, keepAliveTimeoutSeconds = 8, keepAliveTarget = "192.0.2.53:443",
-            sendBufferBytes = 65_536, receiveBufferBytes = 131_072, showDisconnectedNotification = false), configuration.settings)
+            sendBufferBytes = 65_536, receiveBufferBytes = 131_072, showDisconnectedNotification = false,
+            dns1 = "192.0.2.53:5353", dns2 = "[2001:db8::53]:53", sshCompression = true,
+            sshCipher = SshCipher.CHACHA20_POLY1305), configuration.settings)
     }
 
     @Test

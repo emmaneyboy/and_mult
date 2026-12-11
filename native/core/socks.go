@@ -16,13 +16,10 @@ import (
 )
 
 const (
-	proxyUser       = "dnstt"
-	loopbackProxy   = "127.0.0.1:10808"
-	virtualDNSHost  = "10.77.0.2"
-	virtualDNS      = virtualDNSHost + ":53"
-	remoteDNS       = "1.1.1.1:53"
-	socksConnect    = 1
-	hevForwardUDP   = 5
+	proxyUser     = "dnstt"
+	loopbackProxy = "127.0.0.1:10808"
+	socksConnect  = 1
+	hevForwardUDP = 5
 )
 
 var errAddressType = errors.New("unsupported SOCKS address type")
@@ -32,10 +29,11 @@ type proxyServer struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	pool     *clonePool
+	dns      dnsUpstreams
 	password string
 }
 
-func startProxy(addr string, pool *clonePool) (*proxyServer, error) {
+func startProxy(addr string, pool *clonePool, dns dnsUpstreams) (*proxyServer, error) {
 	listenAddr, err := net.ResolveTCPAddr("tcp4", addr)
 	if err != nil {
 		return nil, err
@@ -48,7 +46,7 @@ func startProxy(addr string, pool *clonePool) (*proxyServer, error) {
 	rand.Read(key[:])
 	ctx, cancel := context.WithCancel(context.Background())
 	server := &proxyServer{
-		listener: listener, ctx: ctx, cancel: cancel, pool: pool,
+		listener: listener, ctx: ctx, cancel: cancel, pool: pool, dns: dns,
 		password: base64.RawURLEncoding.EncodeToString(key[:]),
 	}
 	go server.serve()
@@ -213,12 +211,12 @@ func (p *proxyServer) connect(conn *net.TCPConn, input *bufio.Reader, destinatio
 		return
 	}
 	address := destination.String()
-	if destination.address == virtualDNSHost {
-		if destination.port != 53 {
+	if upstream, virtual := p.dns.lookup(destination.address); virtual {
+		if destination.port != 53 || upstream == "" {
 			socksReply(conn, 2)
 			return
 		}
-		address = remoteDNS
+		address = upstream
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 35*time.Second)
 	defer cancel()

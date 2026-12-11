@@ -37,9 +37,11 @@ internal class TunnelBridge private constructor(
 
     companion object {
         private const val MTU = 1500
-        private const val DNS = "10.77.0.2" // Handled by the local SOCKS5 DNS relay.
+        // These addresses are mapped to the configured upstreams by the local SOCKS5 DNS relay.
+        private const val DNS1 = "10.77.0.2"
+        private const val DNS2 = "10.77.0.3"
 
-        fun start(vpn: VpnService, password: String, app: PendingIntent): TunnelBridge {
+        fun start(vpn: VpnService, password: String, app: PendingIntent, secondaryDns: Boolean): TunnelBridge {
             check(!TProxyService.TProxyIsRunning()) { "TUN worker is already running" }
             val config = File.createTempFile("hev-", ".yml", vpn.cacheDir)
             var tun: ParcelFileDescriptor? = null
@@ -70,7 +72,8 @@ internal class TunnelBridge private constructor(
                     .addAddress("fd77:77::1", 128)
                     .addRoute("0.0.0.0", 0)
                     .addRoute("::", 0)
-                    .addDnsServer(DNS)
+                    .addDnsServer(DNS1)
+                    .apply { if (secondaryDns) addDnsServer(DNS2) }
                     .establish()) { "VPN permission was revoked" }
                 tun = descriptor
                 check(TProxyService.TProxyStartService(config.absolutePath, descriptor.fd)) { "Could not start TUN worker" }

@@ -3,6 +3,7 @@ package org.example.dnstt
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +15,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -23,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.example.dnstt.model.CloneRuntime
 import org.example.dnstt.model.CloneState
+import org.example.dnstt.model.SshCipher
 import org.example.dnstt.model.TunnelMode
 import org.example.dnstt.model.VpnSettings
 import java.util.Date
@@ -55,6 +60,10 @@ internal fun SettingsPage(
     var sendBytes by rememberSaveable(settings) { mutableStateOf(settings.sendBufferBytes.toString()) }
     var receiveBytes by rememberSaveable(settings) { mutableStateOf(settings.receiveBufferBytes.toString()) }
     var disconnectedNotice by rememberSaveable(settings) { mutableStateOf(settings.showDisconnectedNotification) }
+    var dns1 by rememberSaveable(settings) { mutableStateOf(settings.dns1) }
+    var dns2 by rememberSaveable(settings) { mutableStateOf(settings.dns2) }
+    var compression by rememberSaveable(settings) { mutableStateOf(settings.sshCompression) }
+    var cipher by rememberSaveable(settings) { mutableStateOf(settings.sshCipher) }
     val draft = VpnSettings(
         tunnelMode = tunnelMode,
         retryCount = retryCount.toIntOrNull() ?: -1,
@@ -64,7 +73,11 @@ internal fun SettingsPage(
         keepAliveTarget = target.trim(),
         sendBufferBytes = sendBytes.toIntOrNull() ?: 0,
         receiveBufferBytes = receiveBytes.toIntOrNull() ?: 0,
-        showDisconnectedNotification = disconnectedNotice
+        showDisconnectedNotification = disconnectedNotice,
+        dns1 = dns1.trim(),
+        dns2 = dns2.trim(),
+        sshCompression = compression,
+        sshCipher = cipher
     )
     val monitored = runtime.values.filter { it.state == CloneState.RUNNING && it.keepAliveEnabled }
     val latest = monitored.mapNotNull { it.lastKeepAliveMillis }.maxOrNull()
@@ -110,6 +123,26 @@ internal fun SettingsPage(
                 }
             }
             item {
+                SettingsCard("VPN DNS") {
+                    OutlinedTextField(dns1, { dns1 = it }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("DNS 1") }, placeholder = { Text(VpnSettings.DEFAULT_DNS) })
+                    OutlinedTextField(dns2, { dns2 = it }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("DNS 2 (optional)") })
+                    Text("Enter IPv4 or IPv6 addresses. The default TCP port is 53; use [IPv6]:port for a custom IPv6 port.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("These servers resolve Android DNS through SSH. Disconnect and reconnect the VPN to apply changes.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item {
+                SettingsCard("SSH transport") {
+                    SshCipherSetting(cipher, !busy) { cipher = it }
+                    SettingSwitch("Enable SSH compression", compression, !busy) { compression = it }
+                    Text("A selected cipher must be supported by your SSH server. Compression is used after login if the server supports it. " +
+                        "Changes apply when clones next connect or restart.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item {
                 SettingsCard("Keep alive") {
                     SettingSwitch("Check tunnel health", keepAlive, !busy) { keepAlive = it }
                     NumberSetting("Check interval (seconds)", interval, { interval = it }, "5–900 seconds. Default: 25.", !busy)
@@ -131,6 +164,22 @@ internal fun SettingsPage(
                     Text("Requested UDP buffer sizes per tunnel. Restart a running tunnel to apply buffer and keep-alive changes.",
                         style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SshCipherSetting(selected: SshCipher, enabled: Boolean, change: (SshCipher) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(enabled = enabled, onClick = { expanded = true }) { Text("SSH cipher: ${selected.label}") }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            SshCipher.entries.forEach { cipher ->
+                DropdownMenuItem(text = { Text(cipher.label) }, enabled = enabled, onClick = {
+                    expanded = false
+                    change(cipher)
+                })
             }
         }
     }

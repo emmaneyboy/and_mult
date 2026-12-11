@@ -26,12 +26,19 @@ jobs:
         with:
           go-version: '1.26.x'
           cache-dependency-path: native/core/go.sum
+      - name: Install zlib development headers for native tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev
       - name: Test against upstream DNSTT and a local SSH server
         working-directory: native/core
         run: |
           go mod download
           GOBIN="$RUNNER_TEMP" go install www.bamsoftware.com/git/dnstt.git/dnstt-server@v1.20260501.0
-          DNSTT_SERVER="$RUNNER_TEMP/dnstt-server" go test -mod=readonly -v -timeout=4m ./...
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          bash ../ssh/prepare.sh "$work"
+          CGO_ENABLED=1 DNSTT_SERVER="$RUNNER_TEMP/dnstt-server" go test -mod=readonly -modfile="$work/core.mod" -v -timeout=4m ./...
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

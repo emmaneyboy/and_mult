@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,8 @@ const (
 	testHost = "t.example"
 	testUser = "test-user"
 	testPass = "test-password-✓"
+	testDNS1 = "192.0.2.53:5353"
+	testDNS2 = "[2001:db8::53]:5354"
 )
 
 func TestDNSTTToSOCKS(t *testing.T) {
@@ -32,9 +35,10 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	if binaryPath == "" {
 		t.Skip("DNSTT_SERVER is set by Android CI")
 	}
-	sshEndpoint, fingerprint, authAttempts := startTestSSH(t)
+	sshEndpoint, fingerprint, authAttempts := startTestSSH(t, true)
 	resolver, key := startTestDNSTT(t, binaryPath, sshEndpoint)
 	var pool clonePool
+	dnsServers := dnsUpstreams{testDNS1, testDNS2}
 	config := cloneConfig{Host: testHost, DNSTTKey: key, Username: testUser, Password: testPass}
 	start := func(config cloneConfig, expected string) int64 {
 		t.Helper()
@@ -44,7 +48,7 @@ func TestDNSTTToSOCKS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status := pool.connect(id, udp, config); status != expected {
+		if status := pool.connect(id, udp, config, dnsServers); status != expected {
 			t.Fatalf("connect status = %q, want %q", status, expected)
 		}
 		return id
@@ -59,9 +63,13 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	wrongLogin := config
 	wrongLogin.Password = "wrong"
 	start(wrongLogin, "auth")
+	unsupportedCipher := config
+	unsupportedCipher.Cipher = ssh.CipherAES128CTR
+	start(unsupportedCipher, "algorithms")
 	first := start(config, "ok")
+	checkSSHTransport(t, pool.clones[first].client, ssh.CipherAES256GCM, "none")
 
-	proxy, err := startProxy("127.0.0.1:0", &pool)
+	proxy, err := startProxy("127.0.0.1:0", &pool, dnsServers)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +85,11 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	}
 	checkEcho(t, retained, []byte("connection survives switching modes and stopping its neighbor"))
 
-	third := start(config, "ok")
+	compressed := config
+	compressed.Cipher = ssh.CipherChaCha20Poly1305
+	compressed.Compression = true
+	third := start(compressed, "ok")
+	checkSSHTransport(t, pool.clones[third].client, ssh.CipherChaCha20Poly1305, "zlib@openssh.com")
 	pool.setMode(balanceWeightedRoundRobin)
 	// Force the SSH server to deny the first channel open for this destination.
 	// A successful reply requires the balancer to try the other live clone.
@@ -88,7 +100,7 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	if pool.stats(third) == nil {
 		t.Fatal("replacement clone is missing")
 	}
-	checkEcho(t, socksRequest(t, proxy, request, 0), []byte("new flows use the remaining clone"))
+	checkEcho(t, socksRequest(t, proxy, request, 0), bytes.Repeat([]byte("compressed traffic on the remaining clone\n"), 128))
 
 	dnsConn := socksRequest(t, proxy, []byte{5, hevForwardUDP, 0, 1, 0, 0, 0, 0, 0, 0}, 0)
 	defer dnsConn.Close()
@@ -98,24 +110,52 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	datagram := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
-	destination := []byte{10, 1, 10, 77, 0, 2, 0, 53}
-	datagram = append(datagram, destination...)
-	datagram = append(datagram, wire...)
-	if err := writeAll(dnsConn, datagram); err != nil {
-		t.Fatal(err)
-	}
-	prefix := readBytes(t, dnsConn, 10)
-	if !bytes.Equal(prefix[2:], destination) {
-		t.Fatalf("invalid hev DNS reply header: %x", prefix)
-	}
-	reply := readBytes(t, dnsConn, int(binary.BigEndian.Uint16(prefix)))
-	answer, err := dns.MessageFromWireFormat(reply)
-	if err != nil || answer.ID != query.ID || len(answer.Answer) != 1 || !bytes.Equal(answer.Answer[0].Data, []byte{192, 0, 2, 1}) {
-		t.Fatalf("unexpected DNS answer: %x, %v", reply, err)
+	for _, resolver := range []struct{ virtualIP, answerIP byte }{{2, 1}, {3, 2}} {
+		destination := []byte{1, 10, 77, 0, resolver.virtualIP, 0, 53}
+		header := append([]byte{byte(3 + len(destination))}, destination...)
+		datagram := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
+		datagram = append(datagram, header...)
+		if err := writeAll(dnsConn, append(datagram, wire...)); err != nil {
+			t.Fatal(err)
+		}
+		prefix := readBytes(t, dnsConn, 2+len(header))
+		if !bytes.Equal(prefix[2:], header) {
+			t.Fatalf("invalid hev DNS reply header: %x", prefix)
+		}
+		checkDNSReply(t, readBytes(t, dnsConn, int(binary.BigEndian.Uint16(prefix))), query.ID, resolver.answerIP)
+
+		// Android retries truncated UDP DNS responses over TCP to the same virtual address.
+		tcp := socksRequest(t, proxy, append([]byte{5, socksConnect, 0}, destination...), 0)
+		if err := writeFrame16(tcp, wire); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readFrame16(tcp)
+		tcp.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkDNSReply(t, reply, query.ID, resolver.answerIP)
 	}
 	pool.remove(third)
 	socksRequest(t, proxy, request, 4).Close()
+}
+
+func checkDNSReply(t *testing.T, reply []byte, id uint16, answerIP byte) {
+	t.Helper()
+	answer, err := dns.MessageFromWireFormat(reply)
+	if err != nil || answer.ID != id || len(answer.Answer) != 1 || !bytes.Equal(answer.Answer[0].Data, []byte{192, 0, 2, answerIP}) {
+		t.Fatalf("unexpected DNS answer: %x, %v", reply, err)
+	}
+}
+
+func checkSSHTransport(t *testing.T, client *ssh.Client, cipher, compression string) {
+	t.Helper()
+	algorithms := client.Conn.(ssh.AlgorithmsConnMetadata).Algorithms()
+	for _, direction := range []ssh.DirectionAlgorithms{algorithms.Read, algorithms.Write} {
+		if (cipher != "" && direction.Cipher != cipher) || direction.CompressionName() != compression {
+			t.Fatalf("negotiated %s / %s, want %s / %s", direction.Cipher, direction.CompressionName(), cipher, compression)
+		}
+	}
 }
 
 func TestCancelDuringHandshake(t *testing.T) {
@@ -137,7 +177,7 @@ func TestCancelDuringHandshake(t *testing.T) {
 	defer pool.remove(id)
 	config := cloneConfig{Host: testHost, DNSTTKey: noise.EncodeKey(noise.PubkeyFromPrivkey(private))}
 	done := make(chan string, 1)
-	go func() { done <- pool.connect(id, client, config) }()
+	go func() { done <- pool.connect(id, client, config, dnsUpstreams{testDNS1}) }()
 	listener.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, _, err := listener.ReadFromUDP(make([]byte, 4096)); err != nil {
 		t.Fatal(err)
@@ -222,7 +262,7 @@ func startTestDNSTT(t *testing.T, executable, sshEndpoint string) (*net.UDPAddr,
 	return endpoint, noise.EncodeKey(noise.PubkeyFromPrivkey(private))
 }
 
-func startTestSSH(t *testing.T) (string, string, *atomic.Int32) {
+func startTestSSH(t *testing.T, compression bool) (string, string, *atomic.Int32) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -233,13 +273,20 @@ func startTestSSH(t *testing.T) (string, string, *atomic.Int32) {
 		t.Fatal(err)
 	}
 	var logins atomic.Int32
-	config := &ssh.ServerConfig{PasswordCallback: func(user ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
-		logins.Add(1)
-		if user.User() == testUser && string(password) == testPass {
-			return nil, nil
-		}
-		return nil, errors.New("invalid test credentials")
-	}}
+	config := &ssh.ServerConfig{
+		Config: ssh.Config{
+			Ciphers:        []string{ssh.CipherAES256GCM, ssh.CipherChaCha20Poly1305},
+			Compression:    compression,
+			RekeyThreshold: 4096,
+		},
+		PasswordCallback: func(user ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			logins.Add(1)
+			if user.User() == testUser && string(password) == testPass {
+				return nil, nil
+			}
+			return nil, errors.New("invalid test credentials")
+		},
+	}
 	config.AddHostKey(signer)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -278,9 +325,15 @@ func serveTestSSH(client net.Conn, config *ssh.ServerConfig, denied *atomic.Bool
 			request.Reject(ssh.UnknownChannelType, "expected a TCP forwarding channel")
 			continue
 		}
-		isDNS := dest.Host == "1.1.1.1" && dest.Port == 53
+		var dnsAnswerIP byte
+		switch net.JoinHostPort(dest.Host, strconv.FormatUint(uint64(dest.Port), 10)) {
+		case testDNS1:
+			dnsAnswerIP = 1
+		case testDNS2:
+			dnsAnswerIP = 2
+		}
 		isEcho := dest.Port == 443 && (dest.Host == "echo.example" || (dest.Host == "failover.example" && denied.Swap(true)))
-		if !isEcho && !isDNS {
+		if !isEcho && dnsAnswerIP == 0 {
 			request.Reject(ssh.ConnectionFailed, "destination not available on this clone")
 			continue
 		}
@@ -289,8 +342,8 @@ func serveTestSSH(client net.Conn, config *ssh.ServerConfig, denied *atomic.Bool
 			go ssh.DiscardRequests(incoming)
 			go func() {
 				defer channel.Close()
-				if isDNS {
-					serveTestDNS(channel)
+				if dnsAnswerIP != 0 {
+					serveTestDNS(channel, dnsAnswerIP)
 				} else if data, err := io.ReadAll(channel); err == nil {
 					writeAll(channel, data)
 				}
@@ -299,7 +352,7 @@ func serveTestSSH(client net.Conn, config *ssh.ServerConfig, denied *atomic.Bool
 	}
 }
 
-func serveTestDNS(channel ssh.Channel) {
+func serveTestDNS(channel ssh.Channel, answerIP byte) {
 	query, err := readFrame16(channel)
 	if err != nil {
 		return
@@ -309,7 +362,7 @@ func serveTestDNS(channel ssh.Channel) {
 		return
 	}
 	msg.Flags |= 0x8080
-	msg.Answer = []dns.RR{{Name: msg.Question[0].Name, Type: 1, Class: dns.ClassIN, TTL: 60, Data: []byte{192, 0, 2, 1}}}
+	msg.Answer = []dns.RR{{Name: msg.Question[0].Name, Type: 1, Class: dns.ClassIN, TTL: 60, Data: []byte{192, 0, 2, answerIP}}}
 	if wire, err := msg.WireFormat(); err == nil {
 		writeFrame16(channel, wire)
 	}

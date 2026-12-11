@@ -5,13 +5,58 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 	"www.bamsoftware.com/git/dnstt.git/dns"
 )
 
-// Serve only the DNS address advertised by VpnService. SSH transports TCP,
+// These are the virtual DNS addresses advertised by VpnService.
+const (
+	virtualDNS1 = "10.77.0.2"
+	virtualDNS2 = "10.77.0.3"
+)
+
+type dnsUpstreams [2]string
+
+func (d dnsUpstreams) lookup(host string) (string, bool) {
+	switch host {
+	case virtualDNS1:
+		return d[0], true
+	case virtualDNS2:
+		return d[1], d[1] != ""
+	default:
+		return "", false
+	}
+}
+
+func (d dnsUpstreams) probe(ctx context.Context, client *ssh.Client) (time.Duration, error) {
+	lastErr := errors.New("no VPN DNS server configured")
+	for _, address := range d {
+		if address == "" {
+			continue
+		}
+		started := time.Now()
+		probeCtx, cancel := context.WithTimeout(ctx, channelOpenTimeout)
+		conn, err := client.DialContext(probeCtx, "tcp", address)
+		cancel()
+		if err == nil {
+			latency := time.Since(started)
+			conn.Close()
+			return latency, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return 0, lastErr
+}
+
+// Serve only the DNS addresses advertised by VpnService. SSH transports TCP,
 // so forward these DNS datagrams as DNS-over-TCP via the selected SSH server.
 func (p *proxyServer) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 	for {
@@ -30,14 +75,18 @@ func (p *proxyServer) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 		}
 		d := bufio.NewReader(bytes.NewReader(header))
 		destination, err := readDestination(d)
-		if err != nil || d.Buffered() != 0 || destination.String() != virtualDNS {
+		if err != nil || d.Buffered() != 0 || destination.port != 53 {
+			return
+		}
+		upstream, _ := p.dns.lookup(destination.address)
+		if upstream == "" {
 			return
 		}
 		query := make([]byte, size)
 		if _, err := io.ReadFull(input, query); err != nil {
 			return
 		}
-		answer := p.dnsAnswer(query)
+		answer := p.dnsAnswer(query, upstream)
 		if answer == nil {
 			continue
 		}
@@ -51,14 +100,14 @@ func (p *proxyServer) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 	}
 }
 
-func (p *proxyServer) dnsAnswer(query []byte) []byte {
+func (p *proxyServer) dnsAnswer(query []byte, upstream string) []byte {
 	msg, err := dns.MessageFromWireFormat(query)
 	if err != nil || len(msg.Question) != 1 || msg.Flags&0xf800 != 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 18*time.Second)
 	defer cancel()
-	answer := p.exchangeDNS(ctx, query)
+	answer := p.exchangeDNS(ctx, query, upstream)
 	if len(answer) < 12 || !bytes.Equal(answer[:2], query[:2]) || answer[2]&0x80 == 0 {
 		// Report SERVFAIL over the tunnel. Never fall back to a direct DNS query.
 		answer = nil
@@ -86,8 +135,8 @@ func fitDNSAnswer(query dns.Message, answer []byte) []byte {
 	return wire
 }
 
-func (p *proxyServer) exchangeDNS(ctx context.Context, query []byte) []byte {
-	conn, err := p.pool.dial(ctx, remoteDNS)
+func (p *proxyServer) exchangeDNS(ctx context.Context, query []byte, upstream string) []byte {
+	conn, err := p.pool.dial(ctx, upstream)
 	if err != nil {
 		return nil
 	}

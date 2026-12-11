@@ -34,6 +34,7 @@ internal fun Dashboard(
     traffic: TrafficStatistics,
     connect: (List<String>) -> Unit,
     disconnect: () -> Unit,
+    resetTraffic: () -> Unit,
     openSetup: () -> Unit,
     changeBalancing: () -> Unit
 ) {
@@ -68,8 +69,13 @@ internal fun Dashboard(
             }
         }
         item {
-            Text("Traffic", style = MaterialTheme.typography.titleLarge)
-            Text("VPN interface totals across all clones", style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Traffic", style = MaterialTheme.typography.titleLarge)
+                    Text("VPN interface totals across all clones", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = resetTraffic) { Text("Reset traffic") }
+            }
         }
         item {
             val sessionLabel = if (traffic.active) "This session" else "Last session"

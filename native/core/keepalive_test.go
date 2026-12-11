@@ -12,8 +12,9 @@ import (
 )
 
 func TestKeepAliveUsesSelectedSSHForward(t *testing.T) {
-	endpoint, fingerprint, _ := startTestSSH(t)
+	endpoint, fingerprint, _ := startTestSSH(t, false)
 	client, err := ssh.Dial("tcp", endpoint, &ssh.ClientConfig{
+		Config: ssh.Config{Compression: true},
 		User: testUser, Auth: []ssh.AuthMethod{ssh.Password(testPass)}, Timeout: 5 * time.Second,
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if ssh.FingerprintSHA256(key) != fingerprint {
@@ -26,12 +27,16 @@ func TestKeepAliveUsesSelectedSSHForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	checkSSHTransport(t, client, "", "none")
+	if _, err := (dnsUpstreams{"192.0.2.54:53", testDNS2}).probe(context.Background(), client); err != nil {
+		t.Fatalf("VPN DNS probe did not fall back to DNS 2: %v", err)
+	}
 	var aborted atomic.Bool
 	abort := func() {
 		aborted.Store(true)
 		client.Close()
 	}
-	options := keepAliveOptions{timeout: 3 * time.Second, target: remoteDNS}
+	options := keepAliveOptions{timeout: 3 * time.Second, target: testDNS1}
 	if !probeKeepAlive(context.Background(), client, options, abort) {
 		t.Fatal("a reachable forwarding target did not pass the check")
 	}

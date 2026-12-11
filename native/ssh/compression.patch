@@ -1,0 +1,173 @@
+diff --git a/ssh/common.go b/ssh/common.go
+--- a/ssh/common.go
++++ b/ssh/common.go
+@@ -22,8 +22,9 @@
+ // These are string constants in the SSH protocol.
+ const (
+-	compressionNone = "none"
+-	serviceUserAuth = "ssh-userauth"
+-	serviceSSH      = "ssh-connection"
++	compressionNone        = "none"
++	compressionDelayedZlib = "zlib@openssh.com"
++	serviceUserAuth        = "ssh-userauth"
++	serviceSSH             = "ssh-connection"
+ )
+ 
+ // The ciphers currently or previously implemented by this library, to use in
+@@ -393,6 +394,11 @@ type DirectionAlgorithms struct {
+ 	compression string
+ }
+ 
++// CompressionName reports the negotiated compression algorithm for this direction.
++func (a DirectionAlgorithms) CompressionName() string {
++	return a.compression
++}
++
+ // rekeyBytes returns a rekeying intervals in bytes.
+ func (a *DirectionAlgorithms) rekeyBytes() int64 {
+ 	// According to RFC 4344 block ciphers should rekey after
+@@ -501,6 +507,9 @@ type Config struct {
+ 	// The allowed MAC algorithms. If unspecified then a sensible default is
+ 	// used. Unsupported values are silently ignored.
+ 	MACs []string
++
++	// Compression prefers zlib@openssh.com after authentication when the peer supports it.
++	Compression bool
+ }
+ 
+ // SetDefaults sets sensible values for unset fields in config. This is
+diff --git a/ssh/handshake.go b/ssh/handshake.go
+--- a/ssh/handshake.go
++++ b/ssh/handshake.go
+@@ -460,13 +460,17 @@ func (t *handshakeTransport) sendKexInit() error {
+ 		return nil
+ 	}
+ 
++	compressions := supportedCompressions
++	if t.config.Compression {
++		compressions = []string{compressionDelayedZlib, compressionNone}
++	}
+ 	msg := &kexInitMsg{
+ 		CiphersClientServer:     t.config.Ciphers,
+ 		CiphersServerClient:     t.config.Ciphers,
+ 		MACsClientServer:        t.config.MACs,
+ 		MACsServerClient:        t.config.MACs,
+-		CompressionClientServer: supportedCompressions,
+-		CompressionServerClient: supportedCompressions,
++		CompressionClientServer: compressions,
++		CompressionServerClient: compressions,
+ 	}
+ 	io.ReadFull(t.config.Rand, msg.Cookie[:])
+ 
+diff --git a/ssh/transport.go b/ssh/transport.go
+--- a/ssh/transport.go
++++ b/ssh/transport.go
+@@ -11,6 +11,7 @@ import (
+ 	"fmt"
+ 	"io"
+ 	"log"
++	"sync/atomic"
+ )
+ 
+ // debugTransport if set, will print packet types as they go over the
+@@ -46,6 +47,7 @@ type transport struct {
+ 
+ 	strictMode     bool
+ 	initialKEXDone bool
++	authenticated  atomic.Bool
+ }
+ 
+ // packetCipher represents a combination of SSH encryption/MAC
+@@ -69,6 +71,7 @@ type connectionState struct {
+ 	seqNum           uint32
+ 	dir              direction
+ 	pendingKeyChange chan packetCipher
++	compression     packetZlib
+ }
+ 
+ func (t *transport) setStrictMode() error {
+@@ -91,13 +94,13 @@ func (t *transport) prepareKeyChange(algs *NegotiatedAlgorithms, kexResult *kexResult) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	t.reader.pendingKeyChange <- ciph
++	t.reader.pendingKeyChange <- t.reader.withCompression(ciph, algs.Read.compression, &t.authenticated)
+ 
+ 	ciph, err = newPacketCipher(t.writer.dir, algs.Write, kexResult)
+ 	if err != nil {
+ 		return err
+ 	}
+-	t.writer.pendingKeyChange <- ciph
++	t.writer.pendingKeyChange <- t.writer.withCompression(ciph, algs.Write.compression, &t.authenticated)
+ 
+ 	return nil
+ }
+@@ -130,6 +133,10 @@ func (t *transport) readPacket() (p []byte, err error) {
+ 			break
+ 		}
+ 	}
++	if err == nil && t.isClient && t.initialKEXDone && len(p) == 1 && p[0] == msgUserAuthSuccess {
++		// The next inbound packet can already be compressed.
++		t.authenticated.Store(true)
++	}
+ 	if debugTransport {
+ 		t.printPacket(p, false)
+ 	}
+@@ -149,6 +156,7 @@ func (s *connectionState) readPacket(r *bufio.Reader, strictMode bool) ([]byte, error) {
+ 		case msgNewKeys:
+ 			select {
+ 			case cipher := <-s.pendingKeyChange:
++				s.compression.reset()
+ 				s.packetCipher = cipher
+ 				if strictMode {
+ 					s.seqNum = 0
+@@ -183,10 +191,14 @@ func (t *transport) writePacket(packet []byte) error {
+ 	if debugTransport {
+ 		t.printPacket(packet, true)
+ 	}
+-	return t.writer.writePacket(t.bufWriter, t.rand, packet, t.strictMode)
++	var activateCompression *atomic.Bool
++	if !t.isClient && len(packet) == 1 && packet[0] == msgUserAuthSuccess {
++		activateCompression = &t.authenticated
++	}
++	return t.writer.writePacket(t.bufWriter, t.rand, packet, t.strictMode, activateCompression)
+ }
+ 
+-func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []byte, strictMode bool) error {
++func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []byte, strictMode bool, activateCompression *atomic.Bool) error {
+ 	changeKeys := len(packet) > 0 && packet[0] == msgNewKeys
+ 
+ 	err := s.packetCipher.writeCipherPacket(s.seqNum, w, rand, packet)
+@@ -194,5 +206,10 @@ func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []byte, strictMode bool) error {
+ 		return err
+ 	}
++	if activateCompression != nil {
++		// USERAUTH_SUCCESS itself is uncompressed. Switch before the buffered packet
++		// reaches the peer, which may immediately answer with a compressed packet.
++		activateCompression.Store(true)
++	}
+ 	if err = w.Flush(); err != nil {
+ 		return err
+ 	}
+@@ -200,6 +217,7 @@ func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []byte, strictMode bool) error {
+ 	if changeKeys {
+ 		select {
+ 		case cipher := <-s.pendingKeyChange:
++			s.compression.reset()
+ 			s.packetCipher = cipher
+ 			if strictMode {
+ 				s.seqNum = 0
+@@ -211,6 +229,13 @@ func (s *connectionState) writePacket(w *bufio.Writer, rand io.Reader, packet []byte, strictMode bool) error {
+ 	return err
+ }
+ 
++func (t *transport) Close() error {
++	err := t.Closer.Close()
++	t.reader.compression.close()
++	t.writer.compression.close()
++	return err
++}
++
+ func newTransport(rwc io.ReadWriteCloser, rand io.Reader, isClient bool) *transport {
+ 	t := &transport{
+ 		bufReader: bufio.NewReader(rwc),

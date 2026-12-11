@@ -84,7 +84,9 @@ internal fun TunnelScreen(
     model: TunnelViewModel,
     command: (String, List<String>) -> Unit,
     notificationAccess: Boolean,
-    manageNotifications: () -> Unit
+    manageNotifications: () -> Unit,
+    themeMode: AppThemeMode,
+    changeTheme: (AppThemeMode) -> Unit
 ) {
     val manager = model.manager
     val configuration by manager.configuration.collectAsStateWithLifecycle()
@@ -238,7 +240,8 @@ internal fun TunnelScreen(
                             }
                             Page.SETTINGS -> {
                                 val runtime by manager.runtime.collectAsStateWithLifecycle()
-                                SettingsPage(config.settings, notificationAccess, runtime, busy, manageNotifications) { draft ->
+                                SettingsPage(config.settings, notificationAccess, runtime, busy, manageNotifications,
+                                    themeMode, changeTheme) { draft ->
                                     model.submit {
                                         manager.saveSettings(draft)
                                         if (!draft.showDisconnectedNotification && manager.vpn.value.state == VpnState.OFF) {

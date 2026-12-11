@@ -50,6 +50,8 @@ internal fun SettingsPage(
     runtime: Map<String, CloneRuntime>,
     busy: Boolean,
     manageNotifications: () -> Unit,
+    themeMode: AppThemeMode,
+    changeTheme: (AppThemeMode) -> Unit,
     save: (VpnSettings) -> Unit
 ) {
     var tunnelMode by rememberSaveable(settings) { mutableStateOf(settings.tunnelMode) }
@@ -95,6 +97,22 @@ internal fun SettingsPage(
             Button(enabled = !busy && draft != settings, onClick = { save(draft) }) { Text("Save") }
         }
         PageList {
+            item {
+                SettingsCard("Appearance") {
+                    Column(Modifier.selectableGroup()) {
+                        for (mode in AppThemeMode.entries) {
+                            val selected = mode == themeMode
+                            Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton,
+                                onClick = { changeTheme(mode) }).padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RadioButton(selected = selected, onClick = null)
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                    Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             item {
                 SettingsCard("VPN notifications") {
                     Text(if (notificationAccess) "The notification shows VPN status and offers Stop and Restart."

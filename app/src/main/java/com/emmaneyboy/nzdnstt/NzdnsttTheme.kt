@@ -1,7 +1,6 @@
 package com.emmaneyboy.nzdnstt
 
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -10,6 +9,12 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+
+internal enum class AppThemeMode(val preferenceValue: String, val label: String) {
+    SYSTEM("system", "System default"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark")
+}
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF006B59),
@@ -38,8 +43,7 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-internal fun NzdnsttTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+internal fun NzdnsttTheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors = if (Build.VERSION.SDK_INT >= 31) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)

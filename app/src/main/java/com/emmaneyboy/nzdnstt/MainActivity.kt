@@ -2,12 +2,16 @@ package com.emmaneyboy.nzdnstt
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.net.VpnService
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -26,6 +30,8 @@ class MainActivity : ComponentActivity() {
     private val manager get() = (application as TunnelApplication).clones
     private val notifications by lazy { VpnNotifications(this) }
     private val notificationPrefs by lazy { getSharedPreferences("notification_permissions", MODE_PRIVATE) }
+    private val appearancePrefs by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
+    private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
     private var notificationAccess by mutableStateOf(false)
     private var pendingVpnCommand: Intent? = null
     private val notificationRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -38,12 +44,37 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val savedTheme = appearancePrefs.getString(THEME_MODE, null)
+        themeMode = AppThemeMode.entries.firstOrNull { it.preferenceValue == savedTheme } ?: AppThemeMode.SYSTEM
         @Suppress("DEPRECATION")
         val restoredCommand = savedInstanceState?.getParcelable<Intent>(PENDING_VPN_COMMAND)
         pendingVpnCommand = restoredCommand
         val factory = viewModelFactory { initializer { TunnelViewModel(manager) } }
         val model = ViewModelProvider(this, factory)[TunnelViewModel::class.java]
-        setContent { NzdnsttTheme { TunnelScreen(model, ::command, notificationAccess, ::manageNotifications) } }
+        setContent {
+            val dark = when (themeMode) {
+                AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            LaunchedEffect(dark) { updateSystemBars(dark) }
+            NzdnsttTheme(dark) {
+                TunnelScreen(model, ::command, notificationAccess, ::manageNotifications, themeMode, ::changeTheme)
+            }
+        }
+    }
+
+    private fun changeTheme(mode: AppThemeMode) {
+        if (themeMode == mode) return
+        appearancePrefs.edit().putString(THEME_MODE, mode.preferenceValue).apply()
+        themeMode = mode
+    }
+
+    private fun updateSystemBars(dark: Boolean) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
+            navigationBarStyle = SystemBarStyle.auto(LIGHT_NAVIGATION_SCRIM, DARK_NAVIGATION_SCRIM) { dark }
+        )
     }
 
     override fun onResume() {
@@ -110,5 +141,9 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val ASKED_NOTIFICATIONS = "asked_notifications"
         const val PENDING_VPN_COMMAND = "pending_vpn_command"
+        const val THEME_MODE = "theme_mode"
+        // Match the default AndroidX navigation scrims on Android 8 and 9.
+        val LIGHT_NAVIGATION_SCRIM = 0xE6FFFFFF.toInt()
+        val DARK_NAVIGATION_SCRIM = 0x801B1B1B.toInt()
     }
 }

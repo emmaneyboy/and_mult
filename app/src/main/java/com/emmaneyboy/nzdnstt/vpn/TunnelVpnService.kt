@@ -500,7 +500,7 @@ class TunnelVpnService : VpnService() {
     }
 
     companion object {
-        private const val NATIVE_POLL_MS = 1_000L
+        private const val NATIVE_POLL_MS = 2_000L
         private const val STABLE_CONNECTION_MS = 60_000L
         private const val TUN_START_MS = 300L
         private const val IDLE_RETRY_MESSAGE = "Waiting for Android to allow network access (Doze)."

@@ -52,6 +52,8 @@ internal fun SettingsPage(
     manageNotifications: () -> Unit,
     themeMode: AppThemeMode,
     changeTheme: (AppThemeMode) -> Unit,
+    backButtonBehavior: BackButtonBehavior,
+    changeBackButtonBehavior: (BackButtonBehavior) -> Unit,
     save: (VpnSettings) -> Unit
 ) {
     var tunnelMode by rememberSaveable(settings) { mutableStateOf(settings.tunnelMode) }
@@ -110,6 +112,26 @@ internal fun SettingsPage(
                             }
                         }
                     }
+                    Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item {
+                SettingsCard("Back button") {
+                    Column(Modifier.selectableGroup()) {
+                        BackButtonBehavior.entries.forEach { behavior ->
+                            Row(Modifier.fillMaxWidth().selectable(backButtonBehavior == behavior, role = Role.RadioButton,
+                                onClick = { changeBackButtonBehavior(behavior) }).padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RadioButton(selected = backButtonBehavior == behavior, onClick = null)
+                                Column(Modifier.weight(1f)) {
+                                    Text(behavior.label, style = MaterialTheme.typography.titleSmall)
+                                    Text(behavior.description, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                    Text("On other screens, Back returns to Overview. This preference applies when Back is pressed on Overview.",
+                        style = MaterialTheme.typography.bodySmall)
                     Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall)
                 }
             }

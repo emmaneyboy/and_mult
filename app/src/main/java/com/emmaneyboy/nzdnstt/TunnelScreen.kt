@@ -86,7 +86,11 @@ internal fun TunnelScreen(
     notificationAccess: Boolean,
     manageNotifications: () -> Unit,
     themeMode: AppThemeMode,
-    changeTheme: (AppThemeMode) -> Unit
+    changeTheme: (AppThemeMode) -> Unit,
+    backButtonBehavior: BackButtonBehavior,
+    changeBackButtonBehavior: (BackButtonBehavior) -> Unit,
+    minimize: () -> Unit,
+    exit: () -> Unit
 ) {
     val manager = model.manager
     val configuration by manager.configuration.collectAsStateWithLifecycle()
@@ -97,6 +101,7 @@ internal fun TunnelScreen(
     val error = model.error
     val busy = model.busy
     var exportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var showBackChoices by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
     val contentResolver = context.contentResolver
 
@@ -143,6 +148,14 @@ internal fun TunnelScreen(
     }
 
     BackHandler(enabled = page != Page.OVERVIEW) { page = Page.OVERVIEW }
+    BackHandler(enabled = page == Page.OVERVIEW && model.dialog == null && !showBackChoices) {
+        when (backButtonBehavior) {
+            BackButtonBehavior.MINIMIZE -> minimize()
+            BackButtonBehavior.STAY -> Unit
+            BackButtonBehavior.EXIT -> exit()
+            BackButtonBehavior.ASK -> showBackChoices = true
+        }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -241,7 +254,7 @@ internal fun TunnelScreen(
                             Page.SETTINGS -> {
                                 val runtime by manager.runtime.collectAsStateWithLifecycle()
                                 SettingsPage(config.settings, notificationAccess, runtime, busy, manageNotifications,
-                                    themeMode, changeTheme) { draft ->
+                                    themeMode, changeTheme, backButtonBehavior, changeBackButtonBehavior) { draft ->
                                     model.submit {
                                         manager.saveSettings(draft)
                                         if (!draft.showDisconnectedNotification && manager.vpn.value.state == VpnState.OFF) {
@@ -259,6 +272,29 @@ internal fun TunnelScreen(
     }
 
     val closeDialog = model::dismiss
+    if (showBackChoices) {
+        AlertDialog(
+            onDismissRequest = { showBackChoices = false },
+            title = { Text("Back button") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        showBackChoices = false
+                        minimize()
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Minimize app") }
+                    TextButton(onClick = { showBackChoices = false }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Stay in app")
+                    }
+                    TextButton(onClick = {
+                        showBackChoices = false
+                        exit()
+                    }, modifier = Modifier.fillMaxWidth()) { Text("Exit app") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {}
+        )
+    }
     when (val current = model.dialog) {
         is TunnelDialog.Profile -> ProfileDialog(current.profile, current.editing, busy, error, closeDialog) { profile ->
             model.submit { manager.saveProfile(profile, current.editing) }

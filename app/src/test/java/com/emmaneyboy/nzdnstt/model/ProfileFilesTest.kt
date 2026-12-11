@@ -60,18 +60,40 @@ class ProfileFilesTest {
     }
 
     @Test
-    fun savesSplitTunnelingModeAndSelectionEvenWhenOff() {
-        val packages = setOf("com.example.browser", "com.example.mail")
+    fun savesIndependentIncludeAndExcludeSelectionsForEveryMode() {
+        val includePackages = setOf("com.example.browser", "com.example.mail")
+        val excludePackages = setOf("com.example.video")
         for (mode in SplitTunnelMode.entries) {
-            val saved = TunnelConfiguration(settings = VpnSettings(splitTunnel = SplitTunnelSettings(mode, packages)))
+            val saved = TunnelConfiguration(settings = VpnSettings(splitTunnel =
+                SplitTunnelSettings(mode, includePackages, excludePackages)))
             val reopened = decodeConfiguration(JSONObject(encodeConfiguration(saved).toString()))
             assertEquals(saved.settings.splitTunnel, reopened.settings.splitTunnel)
         }
     }
 
     @Test
+    fun migratesLegacySelectionOnlyToItsPreviouslySelectedMode() {
+        val packages = """["com.example.browser","com.example.mail"]"""
+        val include = decodeConfiguration(JSONObject("""{"profiles":[],"clones":[],"vpnSettings":{"splitTunnel":{
+            "mode":"INCLUDE","packages":$packages}}}""".trimIndent())).settings.splitTunnel
+        assertEquals(setOf("com.example.browser", "com.example.mail"), include.includePackages)
+        assertEquals(emptySet<String>(), include.excludePackages)
+
+        val exclude = decodeConfiguration(JSONObject("""{"profiles":[],"clones":[],"vpnSettings":{"splitTunnel":{
+            "mode":"EXCLUDE","packages":$packages}}}""".trimIndent())).settings.splitTunnel
+        assertEquals(emptySet<String>(), exclude.includePackages)
+        assertEquals(setOf("com.example.browser", "com.example.mail"), exclude.excludePackages)
+
+        val off = decodeConfiguration(JSONObject("""{"profiles":[],"clones":[],"vpnSettings":{"splitTunnel":{
+            "mode":"OFF","packages":$packages}}}""".trimIndent())).settings.splitTunnel
+        assertEquals(setOf("com.example.browser", "com.example.mail"), off.includePackages)
+        assertEquals(setOf("com.example.browser", "com.example.mail"), off.excludePackages)
+    }
+
+    @Test
     fun includeModeRequiresASelection() {
-        val settings = VpnSettings(splitTunnel = SplitTunnelSettings(SplitTunnelMode.INCLUDE))
+        val settings = VpnSettings(splitTunnel = SplitTunnelSettings(
+            mode = SplitTunnelMode.INCLUDE, excludePackages = setOf("com.example.mail")))
         val error = assertThrows(IllegalArgumentException::class.java) { settings.validated() }
         assertTrue(error.message.orEmpty().contains("Select at least one app"))
     }

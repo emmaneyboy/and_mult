@@ -98,8 +98,9 @@ internal class TunnelBridge private constructor(
 private fun VpnService.Builder.addAppRules(settings: SplitTunnelSettings) {
     if (settings.mode == SplitTunnelMode.OFF) return
     val include = settings.mode == SplitTunnelMode.INCLUDE
+    val selectedPackages = if (include) settings.includePackages else settings.excludePackages
     var added = 0
-    for (app in settings.packages) {
+    for (app in selectedPackages) {
         try {
             if (include) addAllowedApplication(app) else addDisallowedApplication(app)
             added++

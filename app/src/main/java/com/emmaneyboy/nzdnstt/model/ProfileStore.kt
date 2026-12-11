@@ -203,13 +203,24 @@ private fun encodeSettings(settings: VpnSettings): JSONObject = JSONObject()
     .put("sshCipher", settings.sshCipher.name)
     .put("maxFlowsPerClone", settings.maxFlowsPerClone)
     .put("splitTunnel", JSONObject().put("mode", settings.splitTunnel.mode.name)
-        .put("packages", JSONArray(settings.splitTunnel.packages.sorted())))
+        .put("includePackages", JSONArray(settings.splitTunnel.includePackages.sorted()))
+        .put("excludePackages", JSONArray(settings.splitTunnel.excludePackages.sorted())))
 
 private fun decodeSettings(record: JSONObject?): VpnSettings {
     val defaults = VpnSettings()
     if (record == null) return defaults
     val split = record.optJSONObject("splitTunnel")
-    val packages = split?.optJSONArray("packages")
+    val legacyPackages = split?.optJSONArray("packages")
+    val splitMode = SplitTunnelMode.entries.firstOrNull { it.name == split?.optString("mode") } ?: SplitTunnelMode.OFF
+    val legacySelection = if (legacyPackages == null) emptySet()
+        else List(legacyPackages.length(), legacyPackages::getString).toSet()
+    val preserveLegacySelection = splitMode == SplitTunnelMode.OFF
+    val includePackages = split?.optJSONArray("includePackages")?.let { packages ->
+        List(packages.length(), packages::getString).toSet()
+    } ?: if (splitMode == SplitTunnelMode.INCLUDE || preserveLegacySelection) legacySelection else emptySet()
+    val excludePackages = split?.optJSONArray("excludePackages")?.let { packages ->
+        List(packages.length(), packages::getString).toSet()
+    } ?: if (splitMode == SplitTunnelMode.EXCLUDE || preserveLegacySelection) legacySelection else emptySet()
     return VpnSettings(
         tunnelMode = TunnelMode.entries.firstOrNull { it.name == record.optString("tunnelMode") } ?: defaults.tunnelMode,
         retryCount = record.optInt("retryCount", defaults.retryCount),
@@ -226,8 +237,9 @@ private fun decodeSettings(record: JSONObject?): VpnSettings {
         sshCipher = SshCipher.entries.firstOrNull { it.name == record.optString("sshCipher") } ?: defaults.sshCipher,
         maxFlowsPerClone = record.optInt("maxFlowsPerClone", defaults.maxFlowsPerClone),
         splitTunnel = SplitTunnelSettings(
-            mode = SplitTunnelMode.entries.firstOrNull { it.name == split?.optString("mode") } ?: SplitTunnelMode.OFF,
-            packages = if (packages == null) emptySet() else List(packages.length(), packages::getString).toSet()
+            mode = splitMode,
+            includePackages = includePackages,
+            excludePackages = excludePackages
         )
     )
 }

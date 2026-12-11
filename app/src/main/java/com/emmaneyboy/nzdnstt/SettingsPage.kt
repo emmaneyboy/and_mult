@@ -184,6 +184,11 @@ internal fun SettingsPage(
             }
             item {
                 SettingsCard("Split tunneling") {
+                    val selectedPackages = when (splitTunnel.mode) {
+                        SplitTunnelMode.INCLUDE -> splitTunnel.includePackages
+                        SplitTunnelMode.EXCLUDE -> splitTunnel.excludePackages
+                        SplitTunnelMode.OFF -> emptySet()
+                    }
                     Column(Modifier.selectableGroup()) {
                         for (mode in SplitTunnelMode.entries) {
                             Row(Modifier.fillMaxWidth().selectable(splitTunnel.mode == mode, enabled = !busy,
@@ -196,16 +201,18 @@ internal fun SettingsPage(
                     }
                     Text(when (splitTunnel.mode) {
                         SplitTunnelMode.OFF -> "All apps use the VPN."
-                        SplitTunnelMode.INCLUDE -> "Only the selected apps use the VPN. Select at least one app."
-                        SplitTunnelMode.EXCLUDE -> if (splitTunnel.packages.isEmpty()) "No apps are excluded. All apps use the VPN."
+                        SplitTunnelMode.INCLUDE -> if (splitTunnel.includePackages.isEmpty())
+                            "Only included apps use the VPN. Select at least one app."
+                            else "Only the selected included apps use the VPN."
+                        SplitTunnelMode.EXCLUDE -> if (splitTunnel.excludePackages.isEmpty()) "No apps are excluded. All apps use the VPN."
                             else "The selected apps bypass the VPN. All other apps use it."
                     }, style = MaterialTheme.typography.bodySmall)
                     if (splitTunnel.mode != SplitTunnelMode.OFF) {
                         OutlinedButton(enabled = !busy, onClick = { showAppPicker = true }) {
-                            Text("Select apps (${splitTunnel.packages.size})")
+                            Text("Select apps (${selectedPackages.size})")
                         }
                     }
-                    Text("Save changes, then disconnect and reconnect the VPN to apply them.",
+                    Text("Include and Exclude keep separate app selections. Save changes, then disconnect and reconnect the VPN to apply them.",
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -252,8 +259,12 @@ internal fun SettingsPage(
         }
     }
     if (showAppPicker) {
-        SplitTunnelAppsDialog(splitTunnel.packages, close = { showAppPicker = false }) { selected ->
-            splitTunnel = splitTunnel.copy(packages = selected)
+        val include = splitTunnel.mode == SplitTunnelMode.INCLUDE
+        val selected = if (include) splitTunnel.includePackages else splitTunnel.excludePackages
+        SplitTunnelAppsDialog(selected, if (include) "Select apps to include" else "Select apps to exclude",
+            close = { showAppPicker = false }) { packages ->
+            splitTunnel = if (include) splitTunnel.copy(includePackages = packages)
+            else splitTunnel.copy(excludePackages = packages)
             showAppPicker = false
         }
     }

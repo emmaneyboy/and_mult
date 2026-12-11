@@ -69,7 +69,7 @@ In Multiple mode, change the routing policy under **Overview → Load balancing*
 
 ### Split tunneling
 
-In **Settings → Split tunneling**, choose **Include selected apps** to route only those apps through the VPN, or **Exclude selected apps** to let those apps connect directly. **Off** is the default and routes all apps through the VPN. In **Select apps**, search by app name or package name, select all matching installed apps, or clear the entire selection with **Select none**. Choose **Done**, then **Save**. Disconnect and reconnect to apply the new rules. The saved selection is retained when you switch modes or turn the feature off.
+In **Settings → Split tunneling**, choose **Include selected apps** to route only those apps through the VPN, or **Exclude selected apps** to let those apps connect directly. Each mode has its own saved app selection; changing one does not change the other. **Off** is the default and routes all apps through the VPN without clearing either selection. In the mode-specific app picker, search by app name or package name, select all matching installed apps, or clear that mode's selection with **Select none**. Choose **Done**, then **Save**. Disconnect and reconnect to apply the new rules.
 
 The picker lists apps with a launcher activity visible to the current Android user. Android applies the rules by app UID, so apps sharing a UID are routed together. Uninstalled selections are skipped. If none of the apps in Include mode can be added, the VPN reports an error and does not start. Apps outside the VPN use normal Android routing, and the VPN is not a kill switch. Apps routed through it are still subject to the [traffic limitations](#traffic-support-and-verification) below.
 

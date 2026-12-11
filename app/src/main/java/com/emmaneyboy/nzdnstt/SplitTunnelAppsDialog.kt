@@ -40,7 +40,12 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Composable
-internal fun SplitTunnelAppsDialog(initial: Set<String>, close: () -> Unit, apply: (Set<String>) -> Unit) {
+internal fun SplitTunnelAppsDialog(
+    initial: Set<String>,
+    title: String,
+    close: () -> Unit,
+    apply: (Set<String>) -> Unit
+) {
     val packageManager = LocalContext.current.packageManager
     var apps by remember { mutableStateOf<List<AppChoice>?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
@@ -73,7 +78,7 @@ internal fun SplitTunnelAppsDialog(initial: Set<String>, close: () -> Unit, appl
         Surface(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(16.dp).imePadding(),
             shape = MaterialTheme.shapes.extraLarge) {
             Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Select apps", style = MaterialTheme.typography.headlineSmall)
+                Text(title, style = MaterialTheme.typography.headlineSmall)
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(),
                     label = { Text("Search app name or package") }, singleLine = true)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

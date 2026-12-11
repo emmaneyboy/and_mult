@@ -10,7 +10,8 @@ enum class SplitTunnelMode(val label: String) {
 
 data class SplitTunnelSettings(
     val mode: SplitTunnelMode = SplitTunnelMode.OFF,
-    val packages: Set<String> = emptySet()
+    val includePackages: Set<String> = emptySet(),
+    val excludePackages: Set<String> = emptySet()
 )
 
 enum class SshCipher(val label: String, internal val algorithm: String) {
@@ -41,7 +42,7 @@ data class VpnSettings(
     val splitTunnel: SplitTunnelSettings = SplitTunnelSettings()
 ) {
     fun validated(): VpnSettings {
-        require(splitTunnel.mode != SplitTunnelMode.INCLUDE || splitTunnel.packages.isNotEmpty()) {
+        require(splitTunnel.mode != SplitTunnelMode.INCLUDE || splitTunnel.includePackages.isNotEmpty()) {
             "Select at least one app to include in the VPN, or turn split tunneling off."
         }
         require(retryCount in 0..MAX_RETRIES) { "Retry count must be between 0 and $MAX_RETRIES." }

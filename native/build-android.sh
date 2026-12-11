@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 output="$root/app/build/generated/native"
 abi_dir="$output/jniLibs/arm64-v8a"
 licenses="$output/assets/licenses"
-ndk="${ANDROID_HOME:?Android SDK is required}/ndk/27.2.12479018"
+ndk="${ANDROID_HOME:?Android SDK is required}/ndk/27.3.13750724"
 toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -44,14 +44,16 @@ for library in "$abi_dir/libdnstt_core.so" "$abi_dir/libhev-socks5-tunnel.so"; d
     done
 done
 "$toolchain/llvm-nm" --dynamic --defined-only "$abi_dir/libdnstt_core.so" > "$work/dnstt-symbols"
-for method in startProxy proxyRunning stopProxy addClone removeClone setWeight setLoadBalancing cloneStats connectClone; do
-    grep -q " Java_org_example_dnstt_vpn_NativeCore_${method}$" "$work/dnstt-symbols"
+for method in startProxy proxyRunning stopProxy addClone removeClone setDraining setWeight setLoadBalancing cloneStats connectClone; do
+    grep -q " Java_com_emmaneyboy_nzdnstt_vpn_NativeCore_${method}$" "$work/dnstt-symbols"
 done
 "$toolchain/llvm-nm" --dynamic --defined-only "$abi_dir/libhev-socks5-tunnel.so" > "$work/hev-symbols"
 grep -q ' JNI_OnLoad$' "$work/hev-symbols"
 
 install -D "$(go env GOROOT)/LICENSE" "$licenses/go/LICENSE"
 install -D "$(go env GOROOT)/PATENTS" "$licenses/go/PATENTS"
+install -D "$root/THIRD_PARTY_NOTICES.md" "$licenses/NOTICE.md"
+install -D "$root/licenses/Apache-2.0.txt" "$licenses/Apache-2.0.txt"
 go list -mod=readonly -modfile="$work/core.mod" -deps -f '{{with .Module}}{{if not .Main}}{{.Path}}|{{.Dir}}{{end}}{{end}}' . \
     | sort -u > "$work/modules"
 while IFS='|' read -r module directory; do

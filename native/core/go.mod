@@ -1,6 +1,6 @@
-module org.example.dnstt/core
+module github.com/emmaneyboy/and_mult/native/core
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/flynn/noise v1.0.0

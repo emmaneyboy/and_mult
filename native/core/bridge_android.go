@@ -11,13 +11,19 @@ import (
 	"os"
 	"sync"
 	"unsafe"
+
+	"github.com/emmaneyboy/and_mult/native/core/internal/proxy"
+	"github.com/emmaneyboy/and_mult/native/core/internal/sshpool"
 )
 
-var androidClones clonePool
+const loopbackProxy = "127.0.0.1:10808"
+
+var androidClones sshpool.Pool
 
 var androidProxy struct {
 	sync.Mutex
-	server *proxyServer
+	server *proxy.Server
+	dns    proxy.DNSUpstreams
 }
 
 //export GoStartProxy
@@ -27,19 +33,21 @@ func GoStartProxy(dns1, dns2 *C.char) *C.char {
 	if androidProxy.server != nil {
 		return nil
 	}
-	server, err := startProxy(loopbackProxy, &androidClones, dnsUpstreams{C.GoString(dns1), C.GoString(dns2)})
+	dns := proxy.DNSUpstreams{C.GoString(dns1), C.GoString(dns2)}
+	server, err := proxy.Start(loopbackProxy, &androidClones, dns)
 	if err != nil {
 		return nil
 	}
 	androidProxy.server = server
-	return C.CString(server.password)
+	androidProxy.dns = dns
+	return C.CString(server.Password())
 }
 
 //export GoProxyRunning
 func GoProxyRunning() C.int {
 	androidProxy.Lock()
 	defer androidProxy.Unlock()
-	if server := androidProxy.server; server != nil && server.ctx.Err() == nil {
+	if server := androidProxy.server; server != nil && server.Running() {
 		return 1
 	}
 	return 0
@@ -49,38 +57,53 @@ func GoProxyRunning() C.int {
 func GoStopProxy() {
 	androidProxy.Lock()
 	defer androidProxy.Unlock()
+	androidClones.Close()
 	if androidProxy.server != nil {
-		androidProxy.server.close()
+		androidProxy.server.Close()
 		androidProxy.server = nil
 	}
 }
 
 //export GoAddClone
 func GoAddClone(weight C.int) C.int64_t {
-	return C.int64_t(androidClones.add(int(weight)))
+	return C.int64_t(androidClones.Add(int(weight)))
 }
 
 //export GoRemoveClone
 func GoRemoveClone(handle C.int64_t) {
-	androidClones.remove(int64(handle))
+	androidClones.Remove(int64(handle))
+}
+
+//export GoSetDraining
+func GoSetDraining(handle C.int64_t, draining C.int) C.int {
+	if androidClones.SetDraining(int64(handle), draining != 0) {
+		return 1
+	}
+	return 0
 }
 
 //export GoSetWeight
 func GoSetWeight(handle C.int64_t, weight C.int) {
-	androidClones.setWeight(int64(handle), int(weight))
+	androidClones.SetWeight(int64(handle), int(weight))
 }
 
 //export GoSetLoadBalancing
 func GoSetLoadBalancing(mode C.int) {
-	androidClones.setMode(balanceMode(mode))
+	androidClones.SetMode(int(mode))
 }
 
 //export GoCloneStats
 func GoCloneStats(handle C.int64_t, result *C.int64_t) C.int {
-	values := androidClones.stats(int64(handle))
-	if values == nil {
+	stats := androidClones.Stats(int64(handle))
+	if stats == nil {
 		return 0
 	}
+	var drained int64
+	if stats.Drained {
+		drained = 1
+	}
+	values := [...]int64{stats.LatencyMs, stats.ActiveConnections, stats.FailurePermille,
+		stats.LastKeepAliveMillis, int64(stats.EndReason), drained}
 	output := unsafe.Slice(result, len(values))
 	for i, value := range values {
 		output[i] = C.int64_t(value)
@@ -102,18 +125,27 @@ func GoConnectClone(handle C.int64_t, fd C.int, config *C.char, length C.int) *C
 		conn.Close()
 		return C.CString("resolver")
 	}
-	var cfg cloneConfig
-	// The C buffer remains valid for this call. Unmarshal owns its string copies.
-	if err := json.Unmarshal(unsafe.Slice((*byte)(unsafe.Pointer(config)), int(length)), &cfg); err != nil {
+	var cfg sshpool.Config
+	defer func() {
+		clear(cfg.Password)
+		clear(cfg.PrivateKey)
+		clear(cfg.Passphrase)
+	}()
+	// The C buffer remains valid for this call. JSON decodes credentials into owned byte slices.
+	payload := unsafe.Slice((*byte)(unsafe.Pointer(config)), int(length))
+	err = json.Unmarshal(payload, &cfg)
+	clear(payload)
+	if err != nil {
 		udp.Close()
 		return C.CString("config")
 	}
 	androidProxy.Lock()
-	server := androidProxy.server
+	running := androidProxy.server != nil && androidProxy.server.Running()
+	dns := androidProxy.dns
 	androidProxy.Unlock()
-	if server == nil {
+	if !running {
 		udp.Close()
 		return C.CString("stopped")
 	}
-	return C.CString(server.pool.connect(int64(handle), udp, cfg, server.dns))
+	return C.CString(androidClones.Connect(int64(handle), udp, cfg, dns))
 }

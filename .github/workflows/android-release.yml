@@ -40,6 +40,7 @@ jobs:
           : "${ANDROID_KEYSTORE_PASSWORD:?Add the ANDROID_KEYSTORE_PASSWORD repository secret}"
           : "${ANDROID_KEY_ALIAS:?Add the ANDROID_KEY_ALIAS repository secret}"
           : "${ANDROID_KEY_PASSWORD:?Add the ANDROID_KEY_PASSWORD repository secret}"
+          umask 077
           keystore=$(mktemp "$RUNNER_TEMP/dnstt-keystore.XXXXXX")
           trap 'rm -f -- "$keystore"' EXIT
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"

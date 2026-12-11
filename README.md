@@ -26,7 +26,15 @@ For a distributable APK, set repository Actions secrets `ANDROID_KEYSTORE_BASE64
 
 **Even distribution** assigns new clones to the least-used resolver in their profile. **Random** picks a resolver independently for each clone. Assignments are saved with the clones. Editing the pool or choosing **Reassign resolvers** updates assignments for the next connection; active tunnels keep their current resolver. Existing profiles with one resolver keep using it after the upgrade.
 
-In Multiple mode, change the routing policy under **Overview → Load balancing**. The options are **Adaptive**, **Weighted least connections**, **Weighted round robin**, and **Lowest latency**. Mode changes affect new connections. The balancer can try another live clone when a connection fails.
+In Multiple mode, change the routing policy under **Overview → Load balancing**. Mode changes affect new connections. Every mode selects from the same available clones, and the balancer can try another clone when a connection fails.
+
+Alongside **Adaptive**, **Weighted least connections**, **Weighted round robin**, and **Lowest latency**, you can choose:
+
+- **Power of two choices (P2C):** Samples two distinct available clones and picks the one with the better Adaptive score.
+- **Weighted random:** Draws a clone with odds proportional to its weight.
+- **Random:** Gives each available clone equal odds.
+- **Priority / failover:** Uses clone weight as priority, with higher weights first. Equal weights share a tier, where the clone with fewer active connections goes first. Lower tiers are used when higher tiers are unavailable or at their active-connection or pending-open limits. Use **Change weight** on a clone to set its priority.
+- **Least response time:** Uses a separate moving average that gives the latest successful channel open or keep-alive probe half the weight. It also accounts for recent transport failures.
 
 ### VPN settings and notification controls
 

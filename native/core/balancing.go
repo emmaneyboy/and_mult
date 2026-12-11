@@ -10,12 +10,17 @@ const (
 	balanceWeightedLeastConnections
 	balanceWeightedRoundRobin
 	balanceLowestLatency
+	balancePowerOfTwoChoices
+	balanceWeightedRandom
+	balancePriorityFailover
+	balanceRandom
+	balanceLeastResponseTime
 )
 
 func (p *clonePool) setMode(mode balanceMode) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if mode < balanceAdaptive || mode > balanceLowestLatency {
+	if mode < balanceAdaptive || mode > balanceLeastResponseTime {
 		mode = balanceAdaptive
 	}
 	if mode != p.mode {
@@ -32,6 +37,23 @@ func (p *clonePool) resetRoundRobin() {
 
 func (c *sshClone) effectiveLatency() float64 {
 	return max(1, c.latencyMs) / max(0.05, 1-c.failureRate)
+}
+
+func (c *sshClone) responseEstimate() float64 {
+	if c.recentResponseMs == 0 {
+		return max(1, c.latencyMs)
+	}
+	return c.recentResponseMs
+}
+
+// Give the newest measurement half the weight without changing the legacy latency EWMA.
+// Called with the pool locked, before updating latencyMs for a channel open.
+func (c *sshClone) recordResponseTime(sampleMs float64) {
+	c.recentResponseMs = (c.responseEstimate() + sampleMs) / 2
+}
+
+func (c *sshClone) effectiveResponseTime() float64 {
+	return c.responseEstimate() / max(0.05, 1-c.failureRate)
 }
 
 func (c *sshClone) score() float64 {
@@ -75,6 +97,52 @@ func (p *clonePool) pick(eligible []*sshClone) *sshClone {
 			latency, best := clone.effectiveLatency(), selected.effectiveLatency()
 			if latency < best || (latency == best && clone.pickedEarlier(selected)) {
 				selected = clone
+			}
+		}
+	case balancePowerOfTwoChoices:
+		if len(eligible) == 1 {
+			return selected
+		}
+		first := rand.IntN(len(eligible))
+		second := rand.IntN(len(eligible) - 1)
+		if second >= first {
+			second++ // Sample without replacement.
+		}
+		firstClone, secondClone := eligible[first], eligible[second]
+		firstScore, secondScore := firstClone.score(), secondClone.score()
+		if secondScore > firstScore || (secondScore == firstScore && secondClone.pickedEarlier(firstClone)) {
+			return secondClone
+		}
+		return firstClone
+	case balanceWeightedRandom:
+		total := 0
+		for _, clone := range eligible {
+			total += clone.weight
+		}
+		ticket := rand.IntN(total)
+		for _, clone := range eligible {
+			if ticket < clone.weight {
+				return clone
+			}
+			ticket -= clone.weight
+		}
+	case balancePriorityFailover:
+		// Weight is the priority tier. Balance load within the highest eligible tier.
+		for _, clone := range eligible[1:] {
+			lighter := clone.active < selected.active || (clone.active == selected.active && clone.pickedEarlier(selected))
+			if clone.weight > selected.weight || (clone.weight == selected.weight && lighter) {
+				selected = clone
+			}
+		}
+	case balanceRandom:
+		return eligible[rand.IntN(len(eligible))]
+	case balanceLeastResponseTime:
+		best := selected.effectiveResponseTime()
+		for _, clone := range eligible[1:] {
+			response := clone.effectiveResponseTime()
+			if response < best || (response == best && clone.pickedEarlier(selected)) {
+				selected = clone
+				best = response
 			}
 		}
 	default:

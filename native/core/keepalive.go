@@ -80,12 +80,15 @@ func (p *clonePool) watchClone(clone *sshClone, session *dnsttSession, client *s
 		case <-clone.ctx.Done():
 			return
 		case <-tick:
+			started := time.Now()
 			if !probeKeepAlive(clone.ctx, client, keepAlive, session.abort) {
 				end = cloneKeepAliveFailed
 				return
 			}
+			sampleMs := float64(max(1, time.Since(started).Milliseconds()))
 			p.mu.Lock()
 			clone.lastKeepAliveMillis = time.Now().UnixMilli()
+			clone.recordResponseTime(sampleMs)
 			p.mu.Unlock()
 			timer.Reset(keepAlive.interval)
 		}

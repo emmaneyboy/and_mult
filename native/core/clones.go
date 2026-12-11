@@ -50,6 +50,7 @@ type sshClone struct {
 	active              int
 	opening             int
 	latencyMs           float64
+	recentResponseMs    float64
 	failureRate         float64
 	credit              int
 	lastPicked          uint64
@@ -344,7 +345,9 @@ func (p *clonePool) recordOutcome(clone *sshClone, elapsed time.Duration, err er
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err == nil {
-		clone.latencyMs = 0.8*clone.latencyMs + 0.2*float64(max(1, elapsed.Milliseconds()))
+		sampleMs := float64(max(1, elapsed.Milliseconds()))
+		clone.recordResponseTime(sampleMs)
+		clone.latencyMs = 0.8*clone.latencyMs + 0.2*sampleMs
 		clone.failureRate *= 0.8
 		return
 	}

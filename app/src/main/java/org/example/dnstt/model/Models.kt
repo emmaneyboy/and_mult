@@ -55,7 +55,12 @@ enum class LoadBalancing(val nativeValue: Int, val label: String, val descriptio
     ADAPTIVE(0, "Adaptive", "Uses weights, active connections, latency and recent transport failures."),
     WEIGHTED_LEAST_CONNECTIONS(1, "Weighted least connections", "Favors the clone with the lightest load relative to its weight."),
     WEIGHTED_ROUND_ROBIN(2, "Weighted round robin", "Distributes new connections in a cycle proportional to each clone's weight."),
-    LOWEST_LATENCY(3, "Lowest latency", "Favors fast channel opens and penalizes recent transport failures.")
+    LOWEST_LATENCY(3, "Lowest latency", "Favors fast channel opens and penalizes recent transport failures."),
+    POWER_OF_TWO_CHOICES(4, "Power of two choices (P2C)", "Picks two clones at random and chooses the one with the better Adaptive score."),
+    WEIGHTED_RANDOM(5, "Weighted random", "Chooses at random, with odds proportional to each clone's weight."),
+    PRIORITY_FAILOVER(6, "Priority / failover", "Higher weight means higher priority. Falls back when the higher tiers are unavailable or full."),
+    RANDOM(7, "Random", "Gives each available clone an equal chance."),
+    LEAST_RESPONSE_TIME(8, "Least response time", "Favors quick recent channel opens and keep-alive replies, and penalizes transport failures.")
 }
 
 internal data class IpEndpoint(val ip: String, val port: Int) {

@@ -15,13 +15,14 @@ const (
 	balancePriorityFailover
 	balanceRandom
 	balanceLeastResponseTime
+	balanceDesktopAdaptive
 )
 
 func (p *Pool) SetMode(value int) {
 	mode := balanceMode(value)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if mode < balanceAdaptive || mode > balanceLeastResponseTime {
+	if mode < balanceAdaptive || mode > balanceDesktopAdaptive {
 		mode = balanceAdaptive
 	}
 	if mode != p.mode {
@@ -59,6 +60,18 @@ func (c *sshClone) effectiveResponseTime() float64 {
 
 func (c *sshClone) score() float64 {
 	return float64(c.weight) / (c.effectiveLatency() * float64(1+c.active))
+}
+
+func (c *sshClone) desktopAdaptiveScore() float64 {
+	const latencyMidpointMilliseconds = 250.0
+	projectedConnections := float64(c.active + 1)
+	loadCost := projectedConnections / (projectedConnections + float64(c.weight))
+	latency := c.latencyMs
+	if latency == 0 {
+		latency = latencyMidpointMilliseconds
+	}
+	latencyCost := latency / (latency + latencyMidpointMilliseconds)
+	return 0.50*loadCost + 0.30*latencyCost + 0.20*c.failureRate
 }
 
 func (c *sshClone) pickedEarlier(other *sshClone) bool {
@@ -144,6 +157,15 @@ func (p *Pool) pick(eligible []*sshClone) *sshClone {
 			if response < best || (response == best && clone.pickedEarlier(selected)) {
 				selected = clone
 				best = response
+			}
+		}
+	case balanceDesktopAdaptive:
+		best := selected.desktopAdaptiveScore()
+		for _, clone := range eligible[1:] {
+			score := clone.desktopAdaptiveScore()
+			if score < best {
+				selected = clone
+				best = score
 			}
 		}
 	default:

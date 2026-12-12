@@ -188,7 +188,8 @@ class ProfileFilesTest {
     @Test
     fun allBalancingModesKeepTheirNativeValuesAndPersistedNames() {
         val expected = listOf("ADAPTIVE", "WEIGHTED_LEAST_CONNECTIONS", "WEIGHTED_ROUND_ROBIN", "LOWEST_LATENCY",
-            "POWER_OF_TWO_CHOICES", "WEIGHTED_RANDOM", "PRIORITY_FAILOVER", "RANDOM", "LEAST_RESPONSE_TIME")
+            "POWER_OF_TWO_CHOICES", "WEIGHTED_RANDOM", "PRIORITY_FAILOVER", "RANDOM", "LEAST_RESPONSE_TIME",
+            "DESKTOP_ADAPTIVE")
         assertEquals(expected, LoadBalancing.entries.map { it.name })
         for ((nativeValue, name) in expected.withIndex()) {
             val root = JSONObject("""{"profiles":[],"clones":[]}""").put("loadBalancing", name)

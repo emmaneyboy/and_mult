@@ -177,6 +177,21 @@ func TestAdaptiveScore(t *testing.T) {
 	}
 }
 
+func TestDesktopAdaptiveUsesDesktopScore(t *testing.T) {
+	var pool Pool
+	pool.SetMode(int(balanceDesktopAdaptive))
+	lighter := &sshClone{id: 1, weight: 4, latencyMs: 50, failureRate: 0.2}
+	busier := &sshClone{id: 2, weight: 1, active: 2, latencyMs: 250}
+	if got := pool.pick([]*sshClone{lighter, busier}); got != lighter {
+		t.Fatal("desktop Adaptive did not prefer the lower weighted-load and latency score")
+	}
+
+	unmeasured := &sshClone{weight: 1}
+	if got, want := unmeasured.desktopAdaptiveScore(), 0.5*0.5+0.3*0.5; got != want {
+		t.Fatalf("unmeasured latency score = %v, want %v", got, want)
+	}
+}
+
 func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 	var pool Pool
 	defer pool.Close()
@@ -184,7 +199,7 @@ func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 	clone := pool.clones[id]
 	clone.client = &ssh.Client{}
 	clone.maxFlows = 1
-	for mode := balanceAdaptive; mode <= balanceLeastResponseTime; mode++ {
+	for mode := balanceAdaptive; mode <= balanceDesktopAdaptive; mode++ {
 		pool.SetMode(int(mode))
 		if pool.reserve(nil) != clone || pool.reserve(nil) != nil {
 			t.Fatalf("mode %d ignored the per-clone flow limit", mode)

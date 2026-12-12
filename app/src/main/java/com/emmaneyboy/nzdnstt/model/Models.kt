@@ -147,9 +147,45 @@ data class TunnelConfiguration(
     val loggingEnabled: Boolean = true,
     val settings: VpnSettings = VpnSettings()
 ) {
+    fun duplicateProfile(id: String, duplicateId: String = UUID.randomUUID().toString()): TunnelConfiguration {
+        val source = requireNotNull(profiles.firstOrNull { it.id == id }) { "Profile was deleted." }
+        require(duplicateId.isNotBlank() && profiles.none { it.id == duplicateId }) { "Profile ID already exists." }
+        val names = profiles.map { it.name }.toSet()
+        val copyName = uniqueDuplicateProfileName(source.name, names)
+        return copy(profiles = profiles + source.copy(id = duplicateId, name = copyName))
+    }
+
+    fun moveProfile(id: String, direction: Int): TunnelConfiguration {
+        require(direction == -1 || direction == 1) { "Profile movement must be one position at a time." }
+        val index = profiles.indexOfFirst { it.id == id }
+        require(index >= 0) { "Profile was deleted." }
+        val target = (index + direction).coerceIn(0, profiles.lastIndex)
+        if (target == index) return this
+        val reordered = profiles.toMutableList()
+        reordered.add(target, reordered.removeAt(index))
+        return copy(profiles = reordered)
+    }
+
+    fun deleteProfiles(ids: Set<String>): TunnelConfiguration {
+        require(ids.isNotEmpty()) { "Select at least one profile." }
+        require(profiles.count { it.id in ids } == ids.size) { "One or more selected profiles were deleted." }
+        return copy(profiles = profiles.filterNot { it.id in ids },
+            clones = clones.filterNot { it.profileId in ids })
+    }
+
     fun connectableCloneIds(): List<String> {
         val readyProfiles = profiles.filter { it.hasSshCredential }.map { it.id }.toSet()
         return clones.filter { it.profileId in readyProfiles }.map { it.id }
+    }
+}
+
+private fun uniqueDuplicateProfileName(name: String, existing: Set<String>): String {
+    var copyNumber = 1
+    while (true) {
+        val suffix = if (copyNumber == 1) " (copy)" else " (copy $copyNumber)"
+        val candidate = name.take(64 - suffix.length).trimEnd() + suffix
+        if (candidate !in existing) return candidate
+        copyNumber++
     }
 }
 

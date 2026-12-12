@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -298,62 +299,110 @@ internal fun ProfilesPage(
     edit: (TunnelProfile) -> Unit,
     addClones: (TunnelProfile) -> Unit,
     startClones: (List<String>) -> Unit,
+    duplicate: (TunnelProfile) -> Unit,
+    move: (String, Int) -> Unit,
     clearClones: (TunnelProfile) -> Unit,
     reassign: (TunnelProfile) -> Unit,
     forgetKey: (TunnelProfile) -> Unit,
-    delete: (TunnelProfile) -> Unit,
+    delete: (List<TunnelProfile>, () -> Unit) -> Unit,
     importFile: () -> Unit,
     exportFile: (String?) -> Unit
 ) {
     val groups = config.clones.groupBy { it.profileId }
+    var selection by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    val selectedIds = selection.orEmpty().toSet()
+    val selected = config.profiles.filter { it.id in selectedIds }
+    val selecting = selection != null
+
+    fun toggle(id: String) {
+        selection = ArrayList(if (id in selectedIds) selectedIds - id else selectedIds + id)
+    }
+
+    BackHandler(enabled = selecting) { selection = null }
     PageList {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Profiles", style = MaterialTheme.typography.titleLarge)
-                    Text("Saved connection settings", style = MaterialTheme.typography.bodySmall)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Profiles", style = MaterialTheme.typography.titleLarge)
+                        Text("Saved connection settings", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (selecting) TextButton(onClick = { selection = null }) { Text("Done") }
+                    else Button(onClick = create) { Text("New profile") }
                 }
-                Button(onClick = create) { Text("New profile") }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = fileActionsEnabled, onClick = importFile) { Text("Import") }
-                OutlinedButton(enabled = fileActionsEnabled && config.profiles.isNotEmpty(), onClick = { exportFile(null) }) {
-                    Text("Export all")
+                if (!selecting) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(enabled = fileActionsEnabled, onClick = importFile) { Text("Import") }
+                        OutlinedButton(enabled = fileActionsEnabled && config.profiles.isNotEmpty(), onClick = { exportFile(null) }) {
+                            Text("Export all")
+                        }
+                        if (config.profiles.isNotEmpty()) {
+                            TextButton(onClick = { selection = arrayListOf() }) { Text("Select profiles") }
+                        }
+                    }
+                } else {
+                    val allSelected = config.profiles.isNotEmpty() && selected.size == config.profiles.size
+                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${selected.size} selected", modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = {
+                                    selection = if (allSelected) arrayListOf() else ArrayList(config.profiles.map { it.id })
+                                }) { Text(if (allSelected) "Clear selection" else "Select all") }
+                            }
+                            TextButton(enabled = fileActionsEnabled && selected.isNotEmpty(), onClick = {
+                                delete(selected) { selection = null }
+                            }) { Text("Delete selected") }
+                        }
+                    }
                 }
+                Text("Profile files contain connection settings. SSH credentials stay on this device.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("Profile files contain connection settings. SSH credentials stay on this device.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (config.profiles.isEmpty()) item { Text("Create or import a profile to add clones.") }
-        items(config.profiles, key = { it.id }) { profile ->
+        itemsIndexed(config.profiles, key = { _, profile -> profile.id }) { index, profile ->
             val clones = groups[profile.id].orEmpty()
-            Card(Modifier.fillMaxWidth()) {
+            val isSelected = profile.id in selectedIds
+            val selectionModifier = if (selecting) {
+                Modifier.toggleable(isSelected, role = Role.Checkbox, onValueChange = { toggle(profile.id) })
+            } else Modifier
+            Card(Modifier.fillMaxWidth().then(selectionModifier)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selecting) Checkbox(checked = isSelected, onCheckedChange = null, modifier = Modifier.padding(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(profile.name, style = MaterialTheme.typography.titleMedium)
                             Text(profile.host, style = MaterialTheme.typography.bodyMedium)
                         }
-                        ActionsMenu("Profile actions", buildList {
-                            add(MenuAction("Start profile clones", commandsEnabled && clones.isNotEmpty() && profile.hasSshCredential) {
-                                startClones(clones.map { it.id })
+                        if (!selecting) {
+                            ActionsMenu("Profile actions", buildList {
+                                add(MenuAction("Start profile clones", commandsEnabled && clones.isNotEmpty() && profile.hasSshCredential) {
+                                    startClones(clones.map { it.id })
+                                })
+                                add(MenuAction("Duplicate profile", fileActionsEnabled) { duplicate(profile) })
+                                add(MenuAction("Move up", fileActionsEnabled && index > 0) { move(profile.id, -1) })
+                                add(MenuAction("Move down", fileActionsEnabled && index < config.profiles.lastIndex) { move(profile.id, 1) })
+                                add(MenuAction("Clear all clones", clones.isNotEmpty()) { clearClones(profile) })
+                                add(MenuAction("Reassign resolvers", profile.dnsttResolvers.size > 1 && clones.isNotEmpty()) { reassign(profile) })
+                                add(MenuAction("Export profile", fileActionsEnabled) { exportFile(profile.id) })
+                                if (profile.sshFingerprint.isNotEmpty()) add(MenuAction("Forget SSH key") { forgetKey(profile) })
+                                add(MenuAction("Delete profile", fileActionsEnabled) { delete(listOf(profile)) {} })
                             })
-                            add(MenuAction("Clear all clones", clones.isNotEmpty()) { clearClones(profile) })
-                            add(MenuAction("Reassign resolvers", profile.dnsttResolvers.size > 1 && clones.isNotEmpty()) { reassign(profile) })
-                            add(MenuAction("Export profile", fileActionsEnabled) { exportFile(profile.id) })
-                            if (profile.sshFingerprint.isNotEmpty()) add(MenuAction("Forget SSH key") { forgetKey(profile) })
-                            add(MenuAction("Delete profile") { delete(profile) })
-                        })
+                        }
                     }
                     val resolverSummary = if (profile.dnsttResolvers.size == 1) "UDP ${profile.dnsttResolvers.first()}" else
                         "${profile.dnsttResolvers.size} UDP resolvers · ${profile.resolverAssignment.label}"
                     val cloneSummary = if (clones.size == 1) "1 clone" else "${clones.size} clones"
                     Text("$resolverSummary · $cloneSummary", style = MaterialTheme.typography.bodySmall)
                     if (!profile.hasSshCredential) FormError(profile.sshAuth.missingCredential)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { edit(profile) }) { Text("Edit") }
-                        TextButton(enabled = config.clones.size < CloneManager.MAX_CLONES, onClick = { addClones(profile) }) {
-                            Text("Add clones")
+                    if (!selecting) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { edit(profile) }) { Text("Edit") }
+                            TextButton(enabled = config.clones.size < CloneManager.MAX_CLONES, onClick = { addClones(profile) }) {
+                                Text("Add clones")
+                            }
                         }
                     }
                 }

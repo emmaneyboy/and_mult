@@ -60,6 +60,43 @@ class ProfileFilesTest {
     }
 
     @Test
+    fun duplicateProfileCopiesSettingsWithUniqueIdentityAndNameWithoutCloningTunnels() {
+        val source = profile("profile-a", "Home")
+        val clone = CloneInstance("clone-a", source.id, 1, 1, "192.0.2.53:53")
+        val configuration = TunnelConfiguration(profiles = listOf(source), clones = listOf(clone))
+
+        val duplicate = configuration.duplicateProfile(source.id, "profile-b")
+        assertEquals(listOf(source.id, "profile-b"), duplicate.profiles.map { it.id })
+        assertEquals(source.copy(id = "profile-b", name = "Home (copy)"), duplicate.profiles.last())
+        assertEquals(listOf(clone), duplicate.clones)
+
+        val secondDuplicate = duplicate.duplicateProfile(source.id, "profile-c")
+        assertEquals("Home (copy 2)", secondDuplicate.profiles.last().name)
+        assertEquals(64, configuration.copy(profiles = listOf(profile("long", "x".repeat(64))))
+            .duplicateProfile("long", "long-copy").profiles.last().name.length)
+    }
+
+    @Test
+    fun profileReorderingAndBulkDeletionPreserveLinkedCloneRelationships() {
+        val profiles = listOf(profile("profile-a", "A"), profile("profile-b", "B"), profile("profile-c", "C"))
+        val cloneA = CloneInstance("clone-a", "profile-a", 1, 1, "192.0.2.53:53")
+        val cloneB = CloneInstance("clone-b", "profile-b", 2, 1, "192.0.2.53:53")
+        val configuration = TunnelConfiguration(profiles = profiles, clones = listOf(cloneA, cloneB))
+
+        val reordered = configuration.moveProfile("profile-b", -1)
+        assertEquals(listOf("profile-b", "profile-a", "profile-c"), reordered.profiles.map { it.id })
+        assertEquals(reordered, reordered.moveProfile("profile-b", -1))
+        assertEquals(reordered, reordered.moveProfile("profile-c", 1))
+        val reopened = decodeConfiguration(JSONObject(encodeConfiguration(reordered).toString()))
+        assertEquals(reordered.profiles, reopened.profiles)
+
+        val deleted = configuration.deleteProfiles(setOf("profile-a", "profile-c"))
+        assertEquals(listOf("profile-b"), deleted.profiles.map { it.id })
+        assertEquals(listOf(cloneB), deleted.clones)
+        assertThrows(IllegalArgumentException::class.java) { configuration.moveProfile("profile-a", 0) }
+    }
+
+    @Test
     fun missingKeepAliveIntervalUsesBatteryFriendlyDefault() {
         val configuration = decodeConfiguration(JSONObject("""
             {"profiles":[],"clones":[],"vpnSettings":{"keepAliveEnabled":true}}
@@ -156,4 +193,15 @@ class ProfileFilesTest {
             assertEquals(name, encodeConfiguration(configuration).getString("loadBalancing"))
         }
     }
+
+    private fun profile(id: String, name: String) = TunnelProfile(
+        id = id,
+        name = name,
+        host = "t.example",
+        sshUser = "ssh-user",
+        sshPassword = "$id-secret",
+        dnsttServerPublicKey = "01".repeat(32),
+        dnsttResolvers = listOf("192.0.2.53:53"),
+        sshFingerprint = "SHA256:saved-key"
+    )
 }

@@ -88,8 +88,19 @@ class CloneManager(context: Context) {
     }
 
     suspend fun deleteProfile(id: String) = update("Deleted profile and its clones.") { config ->
-        config.copy(profiles = config.profiles.filterNot { it.id == id },
-            clones = config.clones.filterNot { it.profileId == id })
+        config.deleteProfiles(setOf(id))
+    }
+
+    suspend fun duplicateProfile(id: String) = update("Duplicated profile.") { config ->
+        config.duplicateProfile(id)
+    }
+
+    suspend fun moveProfile(id: String, direction: Int) = update("Reordered profiles.") { config ->
+        config.moveProfile(id, direction)
+    }
+
+    suspend fun deleteProfiles(ids: Set<String>) = update("Deleted profiles (${ids.size}) and their clones.") { config ->
+        config.deleteProfiles(ids)
     }
 
     suspend fun createClones(profileId: String, count: Int, sourceId: String? = null) = update("Added clones ($count).") { config ->

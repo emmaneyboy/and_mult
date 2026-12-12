@@ -149,6 +149,18 @@ internal fun TunnelScreen(
         }
     }
 
+    fun deleteProfiles(profiles: List<TunnelProfile>, onDeleted: () -> Unit) {
+        val selected = profiles.distinctBy { it.id }
+        if (selected.isEmpty()) return
+        val title = if (selected.size == 1) "Delete ${selected.single().name}?" else "Delete ${selected.size} profiles?"
+        val detail = if (selected.size == 1) "Its clones will be stopped and removed."
+            else "Their clones will be stopped and removed."
+        model.dialog = TunnelDialog.Confirm(title, detail, "Delete") {
+            manager.deleteProfiles(selected.map { it.id }.toSet())
+            onDeleted()
+        }
+    }
+
     BackHandler(enabled = page != Page.OVERVIEW) { page = Page.OVERVIEW }
     BackHandler(enabled = page == Page.OVERVIEW && model.dialog == null && !showBackChoices) {
         when (backButtonBehavior) {
@@ -225,6 +237,8 @@ internal fun TunnelScreen(
                             Page.PROFILES -> ProfilesPage(config, commandsEnabled, fileActionsEnabled = !busy,
                                 create = ::newProfile, edit = { model.dialog = TunnelDialog.Profile(it, editing = true) },
                                 addClones = { addClones(it.id) }, startClones = { command(ACTION_START, it) },
+                                duplicate = { profile -> model.submit { manager.duplicateProfile(profile.id) } },
+                                move = { id, direction -> model.submit { manager.moveProfile(id, direction) } },
                                 clearClones = { profile ->
                                     model.dialog = TunnelDialog.Confirm("Clear all clones for ${profile.name}?",
                                         "All its clones will be stopped and removed. The profile will be kept.", "Clear clones") {
@@ -240,10 +254,8 @@ internal fun TunnelScreen(
                                     model.dialog = TunnelDialog.Confirm("Forget SSH host key?",
                                         "Saved fingerprint:\n${profile.sshFingerprint}\n\nThe next connection will ask for trust again.",
                                         "Forget") { manager.forgetHostKey(profile.id) }
-                                }, delete = { profile ->
-                                    model.dialog = TunnelDialog.Confirm("Delete ${profile.name}?", "Its clones will be stopped and removed.",
-                                        "Delete") { manager.deleteProfile(profile.id) }
-                                }, importFile = { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+                                }, delete = ::deleteProfiles,
+                                importFile = { importer.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
                                 exportFile = { id ->
                                     exportId = id
                                     exporter.launch(if (id == null) "nzdnstt-profiles.json" else "nzdnstt-profile.json")

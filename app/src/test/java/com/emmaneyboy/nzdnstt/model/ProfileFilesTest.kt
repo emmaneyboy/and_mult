@@ -83,17 +83,21 @@ class ProfileFilesTest {
         val cloneB = CloneInstance("clone-b", "profile-b", 2, 1, "192.0.2.53:53")
         val configuration = TunnelConfiguration(profiles = profiles, clones = listOf(cloneA, cloneB))
 
-        val reordered = configuration.moveProfile("profile-b", -1)
+        val reordered = configuration.reorderProfiles(listOf("profile-b", "profile-a", "profile-c"))
         assertEquals(listOf("profile-b", "profile-a", "profile-c"), reordered.profiles.map { it.id })
-        assertEquals(reordered, reordered.moveProfile("profile-b", -1))
-        assertEquals(reordered, reordered.moveProfile("profile-c", 1))
+        assertEquals(reordered, reordered.reorderProfiles(reordered.profiles.map { it.id }))
+        assertThrows(IllegalArgumentException::class.java) {
+            configuration.reorderProfiles(listOf("profile-a", "profile-a", "profile-c"))
+        }
         val reopened = decodeConfiguration(JSONObject(encodeConfiguration(reordered).toString()))
         assertEquals(reordered.profiles, reopened.profiles)
 
         val deleted = configuration.deleteProfiles(setOf("profile-a", "profile-c"))
         assertEquals(listOf("profile-b"), deleted.profiles.map { it.id })
         assertEquals(listOf(cloneB), deleted.clones)
-        assertThrows(IllegalArgumentException::class.java) { configuration.moveProfile("profile-a", 0) }
+        assertThrows(IllegalArgumentException::class.java) {
+            configuration.reorderProfiles(listOf("profile-a", "profile-b", "missing"))
+        }
     }
 
     @Test

@@ -238,7 +238,7 @@ internal fun TunnelScreen(
                                 create = ::newProfile, edit = { model.dialog = TunnelDialog.Profile(it, editing = true) },
                                 addClones = { addClones(it.id) }, startClones = { command(ACTION_START, it) },
                                 duplicate = { profile -> model.submit { manager.duplicateProfile(profile.id) } },
-                                move = { id, direction -> model.submit { manager.moveProfile(id, direction) } },
+                                reorder = { ids -> model.submit { manager.reorderProfiles(ids) } },
                                 clearClones = { profile ->
                                     model.dialog = TunnelDialog.Confirm("Clear all clones for ${profile.name}?",
                                         "All its clones will be stopped and removed. The profile will be kept.", "Clear clones") {

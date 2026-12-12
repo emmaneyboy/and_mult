@@ -1,6 +1,8 @@
 package com.emmaneyboy.nzdnstt
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
@@ -31,17 +34,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.emmaneyboy.nzdnstt.clones.CloneManager
 import com.emmaneyboy.nzdnstt.model.CloneInstance
 import com.emmaneyboy.nzdnstt.model.CloneRuntime
@@ -300,7 +313,7 @@ internal fun ProfilesPage(
     addClones: (TunnelProfile) -> Unit,
     startClones: (List<String>) -> Unit,
     duplicate: (TunnelProfile) -> Unit,
-    move: (String, Int) -> Unit,
+    reorder: (List<String>) -> Unit,
     clearClones: (TunnelProfile) -> Unit,
     reassign: (TunnelProfile) -> Unit,
     forgetKey: (TunnelProfile) -> Unit,
@@ -309,17 +322,90 @@ internal fun ProfilesPage(
     exportFile: (String?) -> Unit
 ) {
     val groups = config.clones.groupBy { it.profileId }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var displayedProfiles by remember(config.profiles) { mutableStateOf(config.profiles) }
+    var draggingProfileId by remember { mutableStateOf<String?>(null) }
+    var dragOriginalProfiles by remember { mutableStateOf<List<TunnelProfile>?>(null) }
+    var dragStartTop by remember { mutableStateOf(0f) }
+    var dragDelta by remember { mutableStateOf(0f) }
+    var dragItemHeight by remember { mutableStateOf(0f) }
+    var autoScrollDirection by remember { mutableStateOf(0f) }
+    var autoScrollJob by remember { mutableStateOf<Job?>(null) }
+    val edgeThreshold = with(LocalDensity.current) { 48.dp.toPx() }
     var selection by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     val selectedIds = selection.orEmpty().toSet()
     val selected = config.profiles.filter { it.id in selectedIds }
     val selecting = selection != null
+    LaunchedEffect(config.profiles, fileActionsEnabled) {
+        if (fileActionsEnabled && draggingProfileId == null) displayedProfiles = config.profiles
+    }
 
     fun toggle(id: String) {
         selection = ArrayList(if (id in selectedIds) selectedIds - id else selectedIds + id)
     }
 
+    fun stopAutoScroll() {
+        autoScrollDirection = 0f
+        autoScrollJob?.cancel()
+        autoScrollJob = null
+    }
+
+    fun updateDraggedProfile(profileId: String, deltaY: Float) {
+        if (draggingProfileId != profileId) return
+        dragDelta += deltaY
+        val center = dragStartTop + dragDelta + dragItemHeight / 2f
+        val profileIds = displayedProfiles.mapTo(mutableSetOf()) { it.id }
+        val target = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+            val id = item.key as? String
+            id != null && id != profileId && id in profileIds &&
+                center >= item.offset.toFloat() && center <= (item.offset + item.size).toFloat()
+        }
+        val targetId = target?.key as? String
+        if (targetId != null) {
+            val from = displayedProfiles.indexOfFirst { it.id == profileId }
+            val to = displayedProfiles.indexOfFirst { it.id == targetId }
+            if (from >= 0 && to >= 0 && from != to) {
+                displayedProfiles = displayedProfiles.toMutableList().apply {
+                    add(to, removeAt(from))
+                }
+            }
+        }
+
+        val layout = listState.layoutInfo
+        val direction = when {
+            center < layout.viewportStartOffset.toFloat() + edgeThreshold && listState.canScrollBackward -> -1f
+            center > layout.viewportEndOffset.toFloat() - edgeThreshold && listState.canScrollForward -> 1f
+            else -> 0f
+        }
+        autoScrollDirection = direction
+        if (direction == 0f) {
+            autoScrollJob?.cancel()
+            autoScrollJob = null
+        } else if (autoScrollJob?.isActive != true) {
+            autoScrollJob = scope.launch {
+                while (autoScrollDirection != 0f && draggingProfileId == profileId) {
+                    var scrolled = 0f
+                    listState.scroll { scrolled = scrollBy(autoScrollDirection * 6f) }
+                    if (scrolled == 0f) {
+                        autoScrollDirection = 0f
+                        break
+                    }
+                    dragStartTop -= scrolled
+                    delay(16)
+                }
+                autoScrollJob = null
+            }
+        }
+    }
+
     BackHandler(enabled = selecting) { selection = null }
-    PageList {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -359,10 +445,14 @@ internal fun ProfilesPage(
                 }
                 Text("Profile files contain connection settings. SSH credentials stay on this device.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!selecting && config.profiles.size > 1) {
+                    Text("Long-press and drag a profile's handle to reorder it.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
-        if (config.profiles.isEmpty()) item { Text("Create or import a profile to add clones.") }
-        itemsIndexed(config.profiles, key = { _, profile -> profile.id }) { index, profile ->
+        if (displayedProfiles.isEmpty()) item { Text("Create or import a profile to add clones.") }
+        items(displayedProfiles, key = { it.id }) { profile ->
             val clones = groups[profile.id].orEmpty()
             val isSelected = profile.id in selectedIds
             val selectionModifier = if (selecting) {
@@ -382,14 +472,45 @@ internal fun ProfilesPage(
                                     startClones(clones.map { it.id })
                                 })
                                 add(MenuAction("Duplicate profile", fileActionsEnabled) { duplicate(profile) })
-                                add(MenuAction("Move up", fileActionsEnabled && index > 0) { move(profile.id, -1) })
-                                add(MenuAction("Move down", fileActionsEnabled && index < config.profiles.lastIndex) { move(profile.id, 1) })
                                 add(MenuAction("Clear all clones", clones.isNotEmpty()) { clearClones(profile) })
                                 add(MenuAction("Reassign resolvers", profile.dnsttResolvers.size > 1 && clones.isNotEmpty()) { reassign(profile) })
                                 add(MenuAction("Export profile", fileActionsEnabled) { exportFile(profile.id) })
                                 if (profile.sshFingerprint.isNotEmpty()) add(MenuAction("Forget SSH key") { forgetKey(profile) })
                                 add(MenuAction("Delete profile", fileActionsEnabled) { delete(listOf(profile)) {} })
                             })
+                            if (fileActionsEnabled && displayedProfiles.size > 1) {
+                                val dragModifier = Modifier.pointerInput(profile.id) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == profile.id }
+                                            dragOriginalProfiles = displayedProfiles
+                                            draggingProfileId = profile.id
+                                            dragStartTop = item?.offset?.toFloat() ?: 0f
+                                            dragItemHeight = item?.size?.toFloat() ?: 0f
+                                            dragDelta = 0f
+                                        },
+                                        onDragEnd = {
+                                            val order = displayedProfiles.map { it.id }
+                                            val originalOrder = dragOriginalProfiles.orEmpty().map { it.id }
+                                            draggingProfileId = null
+                                            dragOriginalProfiles = null
+                                            stopAutoScroll()
+                                            if (order != originalOrder) reorder(order)
+                                        },
+                                        onDragCancel = {
+                                            dragOriginalProfiles?.let { displayedProfiles = it }
+                                            draggingProfileId = null
+                                            dragOriginalProfiles = null
+                                            stopAutoScroll()
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            updateDraggedProfile(profile.id, amount.y)
+                                        }
+                                    )
+                                }
+                                ProfileDragHandle(profile.name, dragModifier)
+                            }
                         }
                     }
                     val resolverSummary = if (profile.dnsttResolvers.size == 1) "UDP ${profile.dnsttResolvers.first()}" else
@@ -404,6 +525,27 @@ internal fun ProfilesPage(
                                 Text("Add clones")
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileDragHandle(profileName: String, modifier: Modifier) {
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
+    val radius = with(LocalDensity.current) { 1.5.dp.toPx() }
+    val spacing = with(LocalDensity.current) { 6.dp.toPx() }
+    Box(
+        modifier = modifier.size(48.dp).semantics { contentDescription = "Drag to reorder $profileName" },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.size(24.dp)) {
+            for (row in -1..1) {
+                for (column in -1..1) {
+                    if (column != 0) {
+                        drawCircle(color, radius, Offset(size.width / 2 + column * spacing, size.height / 2 + row * spacing))
                     }
                 }
             }

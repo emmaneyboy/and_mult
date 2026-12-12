@@ -95,8 +95,8 @@ class CloneManager(context: Context) {
         config.duplicateProfile(id)
     }
 
-    suspend fun moveProfile(id: String, direction: Int) = update("Reordered profiles.") { config ->
-        config.moveProfile(id, direction)
+    suspend fun reorderProfiles(ids: List<String>) = update("Reordered profiles.") { config ->
+        config.reorderProfiles(ids)
     }
 
     suspend fun deleteProfiles(ids: Set<String>) = update("Deleted profiles (${ids.size}) and their clones.") { config ->

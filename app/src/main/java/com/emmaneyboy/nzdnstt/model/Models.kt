@@ -155,15 +155,14 @@ data class TunnelConfiguration(
         return copy(profiles = profiles + source.copy(id = duplicateId, name = copyName))
     }
 
-    fun moveProfile(id: String, direction: Int): TunnelConfiguration {
-        require(direction == -1 || direction == 1) { "Profile movement must be one position at a time." }
-        val index = profiles.indexOfFirst { it.id == id }
-        require(index >= 0) { "Profile was deleted." }
-        val target = (index + direction).coerceIn(0, profiles.lastIndex)
-        if (target == index) return this
-        val reordered = profiles.toMutableList()
-        reordered.add(target, reordered.removeAt(index))
-        return copy(profiles = reordered)
+    fun reorderProfiles(ids: List<String>): TunnelConfiguration {
+        val currentIds = profiles.map { it.id }
+        require(ids.size == currentIds.size && ids.toSet().size == ids.size && ids.toSet() == currentIds.toSet()) {
+            "The profile list changed while it was being reordered."
+        }
+        if (ids == currentIds) return this
+        val profilesById = profiles.associateBy { it.id }
+        return copy(profiles = ids.map { profilesById.getValue(it) })
     }
 
     fun deleteProfiles(ids: Set<String>): TunnelConfiguration {

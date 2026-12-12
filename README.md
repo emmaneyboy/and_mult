@@ -46,7 +46,12 @@ GitHub Actions is the default build and test path. The matching local toolchain 
 In Multiple mode, change the routing policy under **Overview → Load balancing**. Mode changes affect new connections. Every mode selects from the same available clones, and the balancer can try another clone when a connection fails.
 
 - **Adaptive:** Samples in proportion to weight adjusted for active connections, latency, and recent transport failures.
-- **Adaptive (Desktop version):** Uses the desktop app's deterministic score: 50% projected load relative to weight, 30% normalized latency, and 20% recent failure rate. Missing latency uses a 250 ms midpoint. This is a separate policy from Android's existing Adaptive mode.
+- **Adaptive (Desktop):** Uses the desktop app's deterministic score: 50% projected load relative to weight, 30% normalized latency, and 20% recent failure rate. Missing latency uses a 250 ms midpoint.
+- **Round robin (Desktop):** Cycles through eligible clones in stable pool order.
+- **Least connections (Desktop):** Selects the clone with the fewest active connections, without adjusting for weight.
+- **Least latency (Desktop):** Selects the lowest measured latency, then the clone with fewer active connections; unmeasured latency sorts last.
+- **Weighted round robin (Desktop):** Uses the desktop app's smooth current-weight algorithm and resets its progress when eligible clones or their weights change.
+- **Power of two choices (Desktop):** Samples two distinct eligible clones and selects the one with fewer active connections.
 - **Weighted least connections:** Favors the lightest current load relative to clone weight.
 - **Weighted round robin:** Cycles through clones proportionally to weight, interleaving selections.
 - **Lowest latency:** Prefers the fastest channel opens, adjusted for recent transport failures.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -44,13 +45,15 @@ type Config struct {
 }
 
 type Pool struct {
-	mu               sync.Mutex
-	nextID           int64
-	clones           map[int64]*sshClone
-	mode             balanceMode
-	sequence         uint64
-	keepAlivePaused  bool
-	keepAliveChanged chan struct{}
+	mu                        sync.Mutex
+	nextID                    int64
+	clones                    map[int64]*sshClone
+	mode                      balanceMode
+	sequence                  uint64
+	desktopRoundRobinIndex    int
+	desktopWeightedRoundRobin map[int64]desktopWeightedRoundRobinState
+	keepAlivePaused           bool
+	keepAliveChanged          chan struct{}
 }
 
 type sshClone struct {
@@ -346,6 +349,9 @@ func (p *Pool) reserve(excluded map[*sshClone]bool) *sshClone {
 	}
 	if len(eligible) == 0 {
 		return nil
+	}
+	if p.mode >= balanceDesktopAdaptive {
+		sort.Slice(eligible, func(i, j int) bool { return eligible[i].id < eligible[j].id })
 	}
 	selected := p.pick(eligible)
 	p.sequence++

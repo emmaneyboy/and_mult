@@ -87,7 +87,12 @@ enum class LoadBalancing(val nativeValue: Int, val label: String, val descriptio
     PRIORITY_FAILOVER(6, "Priority / failover", "Higher weight means higher priority. Falls back when the higher tiers are unavailable or full."),
     RANDOM(7, "Random", "Gives each available clone an equal chance."),
     LEAST_RESPONSE_TIME(8, "Least response time", "Favors quick recent channel opens and keep-alive replies, and penalizes transport failures."),
-    DESKTOP_ADAPTIVE(9, "Adaptive (Desktop version)", "Uses the desktop app's weighted load, latency, and recent failure score.")
+    DESKTOP_ADAPTIVE(9, "Adaptive (Desktop)", "Uses the desktop app's weighted load, latency, and recent failure score."),
+    DESKTOP_ROUND_ROBIN(10, "Round robin (Desktop)", "Cycles through available clones in stable order."),
+    DESKTOP_LEAST_CONNECTIONS(11, "Least connections (Desktop)", "Selects the available clone with the fewest active connections."),
+    DESKTOP_LEAST_LATENCY(12, "Least latency (Desktop)", "Selects the lowest measured latency, breaking ties by active connections."),
+    DESKTOP_WEIGHTED_ROUND_ROBIN(13, "Weighted round robin (Desktop)", "Uses smooth weighted round robin based on each clone's configured weight."),
+    DESKTOP_POWER_OF_TWO_CHOICES(14, "Power of two choices (Desktop)", "Samples two clones and selects the one with fewer active connections.")
 }
 
 internal data class IpEndpoint(val ip: String, val port: Int) {

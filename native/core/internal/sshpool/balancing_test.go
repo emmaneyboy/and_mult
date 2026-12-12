@@ -192,6 +192,84 @@ func TestDesktopAdaptiveUsesDesktopScore(t *testing.T) {
 	}
 }
 
+func TestDesktopRoundRobinCyclesEligibleClones(t *testing.T) {
+	var pool Pool
+	ids := []int64{pool.Add(1), pool.Add(1), pool.Add(1)}
+	for _, id := range ids {
+		pool.clones[id].client = &ssh.Client{}
+	}
+	pool.SetMode(int(balanceDesktopRoundRobin))
+	want := []int64{ids[0], ids[1], ids[2], ids[0], ids[1]}
+	for index, id := range want {
+		got := pool.reserve(nil)
+		if got == nil || got.id != id {
+			t.Fatalf("selection %d = %v, want clone %d", index, got, id)
+		}
+		got.opening--
+		pool.release(got)
+	}
+}
+
+func TestDesktopLeastConnectionsIgnoresWeight(t *testing.T) {
+	var pool Pool
+	pool.SetMode(int(balanceDesktopLeastConnections))
+	weighted := &sshClone{id: 1, weight: 100, active: 3}
+	fewerConnections := &sshClone{id: 2, weight: 1, active: 1}
+	if got := pool.pick([]*sshClone{weighted, fewerConnections}); got != fewerConnections {
+		t.Fatal("desktop Least Connections considered clone weight")
+	}
+}
+
+func TestDesktopLeastLatencyUsesActiveConnectionsAsTieBreaker(t *testing.T) {
+	var pool Pool
+	pool.SetMode(int(balanceDesktopLeastLatency))
+	slower := &sshClone{id: 1, active: 0, latencyMs: 40}
+	fastBusy := &sshClone{id: 2, active: 3, latencyMs: 20}
+	fastIdle := &sshClone{id: 3, active: 1, latencyMs: 20}
+	if got := pool.pick([]*sshClone{slower, fastBusy, fastIdle}); got != fastIdle {
+		t.Fatal("desktop Least Latency did not choose the fastest clone with the fewest active connections")
+	}
+
+	unmeasuredBusy := &sshClone{id: 4, active: 2}
+	unmeasuredIdle := &sshClone{id: 5, active: 0}
+	if got := pool.pick([]*sshClone{unmeasuredBusy, unmeasuredIdle}); got != unmeasuredIdle {
+		t.Fatal("desktop Least Latency did not use active connections when latency was unmeasured")
+	}
+}
+
+func TestDesktopWeightedRoundRobinFollowsWeights(t *testing.T) {
+	var pool Pool
+	pool.SetMode(int(balanceDesktopWeightedRoundRobin))
+	heavy := &sshClone{id: 1, weight: 3}
+	light := &sshClone{id: 2, weight: 1}
+	eligible := []*sshClone{heavy, light}
+	counts := map[int64]int{}
+	for range 40 {
+		counts[pool.pick(eligible).id]++
+	}
+	if counts[heavy.id] != 30 || counts[light.id] != 10 {
+		t.Fatalf("desktop weighted round robin selected clones in unexpected proportions: %v", counts)
+	}
+
+	changedWeight := &sshClone{id: 2, weight: 3}
+	changed := []*sshClone{heavy, changedWeight}
+	pool.pick(changed)
+	if len(pool.desktopWeightedRoundRobin) != len(changed) ||
+		pool.desktopWeightedRoundRobin[changedWeight.id].weight != changedWeight.weight {
+		t.Fatal("desktop weighted round robin did not reset its state after membership or weight changes")
+	}
+}
+
+func TestDesktopPowerOfTwoChoicesUsesActiveConnections(t *testing.T) {
+	var pool Pool
+	pool.SetMode(int(balanceDesktopPowerOfTwoChoices))
+	idle := &sshClone{id: 1, weight: 1, latencyMs: 2_000}
+	busy := &sshClone{id: 2, weight: 100, active: 1, latencyMs: 1}
+	if got := pool.pick([]*sshClone{idle, busy}); got != idle {
+		t.Fatal("desktop Power of Two Choices used weight or latency instead of active connections")
+	}
+}
+
 func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 	var pool Pool
 	defer pool.Close()
@@ -199,7 +277,7 @@ func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 	clone := pool.clones[id]
 	clone.client = &ssh.Client{}
 	clone.maxFlows = 1
-	for mode := balanceAdaptive; mode <= balanceDesktopAdaptive; mode++ {
+	for mode := balanceAdaptive; mode <= balanceDesktopPowerOfTwoChoices; mode++ {
 		pool.SetMode(int(mode))
 		if pool.reserve(nil) != clone || pool.reserve(nil) != nil {
 			t.Fatalf("mode %d ignored the per-clone flow limit", mode)
@@ -218,7 +296,20 @@ func TestDrainingAndFlowLimitApplyToAllModes(t *testing.T) {
 }
 
 func TestNewModesFailOverWhileDrainingAndReadmitAfterCancel(t *testing.T) {
-	for mode := balancePowerOfTwoChoices; mode <= balanceLeastResponseTime; mode++ {
+	modes := []balanceMode{
+		balancePowerOfTwoChoices,
+		balanceWeightedRandom,
+		balancePriorityFailover,
+		balanceRandom,
+		balanceLeastResponseTime,
+		balanceDesktopAdaptive,
+		balanceDesktopRoundRobin,
+		balanceDesktopLeastConnections,
+		balanceDesktopLeastLatency,
+		balanceDesktopWeightedRoundRobin,
+		balanceDesktopPowerOfTwoChoices,
+	}
+	for _, mode := range modes {
 		var pool Pool
 		primaryID, secondaryID := pool.Add(5), pool.Add(1)
 		primary, secondary := pool.clones[primaryID], pool.clones[secondaryID]

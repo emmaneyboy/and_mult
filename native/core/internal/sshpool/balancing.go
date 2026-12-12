@@ -1,6 +1,9 @@
 package sshpool
 
-import "math/rand/v2"
+import (
+	"math"
+	"math/rand/v2"
+)
 
 type balanceMode int
 
@@ -16,18 +19,30 @@ const (
 	balanceRandom
 	balanceLeastResponseTime
 	balanceDesktopAdaptive
+	balanceDesktopRoundRobin
+	balanceDesktopLeastConnections
+	balanceDesktopLeastLatency
+	balanceDesktopWeightedRoundRobin
+	balanceDesktopPowerOfTwoChoices
 )
+
+type desktopWeightedRoundRobinState struct {
+	weight  int
+	current int64
+}
 
 func (p *Pool) SetMode(value int) {
 	mode := balanceMode(value)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if mode < balanceAdaptive || mode > balanceDesktopAdaptive {
+	if mode < balanceAdaptive || mode > balanceDesktopPowerOfTwoChoices {
 		mode = balanceAdaptive
 	}
 	if mode != p.mode {
 		p.mode = mode
 		p.resetRoundRobin()
+		p.desktopRoundRobinIndex = 0
+		p.desktopWeightedRoundRobin = nil
 	}
 }
 
@@ -72,6 +87,43 @@ func (c *sshClone) desktopAdaptiveScore() float64 {
 	}
 	latencyCost := latency / (latency + latencyMidpointMilliseconds)
 	return 0.50*loadCost + 0.30*latencyCost + 0.20*c.failureRate
+}
+
+func (p *Pool) pickDesktopWeightedRoundRobin(eligible []*sshClone) *sshClone {
+	states := p.desktopWeightedRoundRobin
+	matches := len(states) == len(eligible)
+	if matches {
+		for _, clone := range eligible {
+			state, ok := states[clone.id]
+			if !ok || state.weight != clone.weight {
+				matches = false
+				break
+			}
+		}
+	}
+	if !matches {
+		states = make(map[int64]desktopWeightedRoundRobinState, len(eligible))
+		p.desktopWeightedRoundRobin = states
+	}
+
+	selected := eligible[0]
+	highestCurrentWeight := int64(-1 << 63)
+	var totalWeight int64
+	for _, clone := range eligible {
+		state := states[clone.id]
+		state.weight = clone.weight
+		state.current += int64(clone.weight)
+		states[clone.id] = state
+		totalWeight += int64(clone.weight)
+		if state.current > highestCurrentWeight {
+			selected = clone
+			highestCurrentWeight = state.current
+		}
+	}
+	selectedState := states[selected.id]
+	selectedState.current -= totalWeight
+	states[selected.id] = selectedState
+	return selected
 }
 
 func (c *sshClone) pickedEarlier(other *sshClone) bool {
@@ -168,6 +220,45 @@ func (p *Pool) pick(eligible []*sshClone) *sshClone {
 				best = score
 			}
 		}
+	case balanceDesktopRoundRobin:
+		index := p.desktopRoundRobinIndex % len(eligible)
+		p.desktopRoundRobinIndex = (index + 1) % len(eligible)
+		return eligible[index]
+	case balanceDesktopLeastConnections:
+		for _, clone := range eligible[1:] {
+			if clone.active < selected.active {
+				selected = clone
+			}
+		}
+	case balanceDesktopLeastLatency:
+		for _, clone := range eligible[1:] {
+			latency, bestLatency := clone.latencyMs, selected.latencyMs
+			if latency == 0 {
+				latency = math.Inf(1)
+			}
+			if bestLatency == 0 {
+				bestLatency = math.Inf(1)
+			}
+			if latency < bestLatency || (latency == bestLatency && clone.active < selected.active) {
+				selected = clone
+			}
+		}
+	case balanceDesktopWeightedRoundRobin:
+		return p.pickDesktopWeightedRoundRobin(eligible)
+	case balanceDesktopPowerOfTwoChoices:
+		if len(eligible) == 1 {
+			return selected
+		}
+		firstIndex := rand.IntN(len(eligible))
+		secondIndex := rand.IntN(len(eligible) - 1)
+		if secondIndex >= firstIndex {
+			secondIndex++
+		}
+		first, second := eligible[firstIndex], eligible[secondIndex]
+		if first.active <= second.active {
+			return first
+		}
+		return second
 	default:
 		// Weighted sampling matches the original adaptive scheduler.
 		total := selected.score()

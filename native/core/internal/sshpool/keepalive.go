@@ -32,7 +32,7 @@ type keepAliveOptions struct {
 }
 
 const (
-	defaultKeepAliveInterval = 25 * time.Second
+	defaultKeepAliveInterval = 120 * time.Second
 	defaultKeepAliveTimeout  = 20 * time.Second
 	minKeepAliveInterval     = 5
 	maxKeepAliveInterval     = 900
@@ -64,7 +64,31 @@ func resolveKeepAlive(config *keepAliveConfig) (keepAliveOptions, bool) {
 func (p *Pool) SetKeepAlivePaused(paused bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.keepAlivePaused == paused {
+		return
+	}
 	p.keepAlivePaused = paused
+	if p.keepAliveChanged != nil {
+		close(p.keepAliveChanged)
+	}
+	p.keepAliveChanged = make(chan struct{})
+}
+
+func (p *Pool) waitForKeepAlive(ctx context.Context) bool {
+	for {
+		p.mu.Lock()
+		if !p.keepAlivePaused {
+			p.mu.Unlock()
+			return ctx.Err() == nil
+		}
+		changed := p.keepAliveChanged
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
 }
 
 func (p *Pool) canProbe(clone *sshClone) bool {
@@ -104,6 +128,9 @@ func (p *Pool) watchClone(clone *sshClone, session *dnstt.Session, client *ssh.C
 			return
 		case <-tick:
 			if !p.canProbe(clone) {
+				if !p.waitForKeepAlive(clone.ctx) {
+					return
+				}
 				timer.Reset(keepAlive.interval)
 				continue
 			}

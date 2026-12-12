@@ -51,6 +51,13 @@ func TestKeepAliveUsesSelectedSSHForward(t *testing.T) {
 	}
 }
 
+func TestKeepAliveDefaultsToBatteryFriendlyInterval(t *testing.T) {
+	options, valid := resolveKeepAlive(nil)
+	if !valid || options.interval != 120*time.Second {
+		t.Fatalf("default keep-alive interval = %v, valid = %t; want 2m, true", options.interval, valid)
+	}
+}
+
 func TestUDPBufferDefaultsAndBounds(t *testing.T) {
 	if got := udpBufferSize(0); got != 32768 {
 		t.Fatalf("default UDP buffer = %d bytes, want 32768", got)
@@ -88,5 +95,20 @@ func TestKeepAliveSkipsPausedAndDrainingClones(t *testing.T) {
 	pool.Remove(id)
 	if pool.canProbe(clone) {
 		t.Fatal("keep alive ran on a stopped clone")
+	}
+}
+
+func TestPausedKeepAliveWaitsForResume(t *testing.T) {
+	var pool Pool
+	pool.SetKeepAlivePaused(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if pool.waitForKeepAlive(ctx) {
+		t.Fatal("keep alive did not wait while paused")
+	}
+
+	pool.SetKeepAlivePaused(false)
+	if !pool.waitForKeepAlive(context.Background()) {
+		t.Fatal("keep alive did not resume")
 	}
 }

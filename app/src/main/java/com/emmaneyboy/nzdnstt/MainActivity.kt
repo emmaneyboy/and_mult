@@ -3,8 +3,11 @@ package com.emmaneyboy.nzdnstt
 import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.net.VpnService
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,12 +32,14 @@ import com.emmaneyboy.nzdnstt.vpn.VpnNotifications
 class MainActivity : ComponentActivity() {
     private val manager get() = (application as TunnelApplication).clones
     private val notifications by lazy { VpnNotifications(this) }
+    private val powerManager by lazy { requireNotNull(getSystemService(PowerManager::class.java)) }
     private val notificationPrefs by lazy { getSharedPreferences("notification_permissions", MODE_PRIVATE) }
     private val appearancePrefs by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
     private val navigationPrefs by lazy { getSharedPreferences("navigation", MODE_PRIVATE) }
     private var themeMode by mutableStateOf(AppThemeMode.SYSTEM)
     private var backButtonBehavior by mutableStateOf(BackButtonBehavior.EXIT)
     private var notificationAccess by mutableStateOf(false)
+    private var ignoringBatteryOptimizations by mutableStateOf(false)
     private var pendingVpnCommand: Intent? = null
     private val notificationRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         refreshNotificationAccess()
@@ -66,6 +71,7 @@ class MainActivity : ComponentActivity() {
             NzdnsttTheme(dark) {
                 TunnelScreen(model, ::command, notificationAccess, ::manageNotifications, themeMode, ::changeTheme,
                     backButtonBehavior, ::changeBackButtonBehavior,
+                    ignoringBatteryOptimizations, ::manageBatteryOptimizations,
                     minimize = { moveTaskToBack(true) }, exit = { finishAndRemoveTask() })
             }
         }
@@ -93,6 +99,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshNotificationAccess()
+        refreshBatteryOptimizationState()
+    }
+
+    private fun manageBatteryOptimizations(enabled: Boolean) {
+        if (enabled) {
+            if (powerManager.isIgnoringBatteryOptimizations(packageName)) return
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")))
+        } else {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    private fun refreshBatteryOptimizationState() {
+        ignoringBatteryOptimizations = powerManager.isIgnoringBatteryOptimizations(packageName)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

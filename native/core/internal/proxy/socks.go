@@ -228,14 +228,18 @@ func (p *Server) connect(conn *net.TCPConn, input *bufio.Reader, destination soc
 		socksReply(conn, 1)
 		return
 	}
-	address := destination.String()
-	if upstream, virtual := p.dns.lookup(destination.address); virtual {
-		if destination.port != 53 || upstream == "" {
+	if destination.port == 53 && (destination.address == virtualDNS1 || destination.address == virtualDNS2) {
+		upstreams := p.dns.candidates(destination.address)
+		if len(upstreams) == 0 {
 			socksReply(conn, 2)
 			return
 		}
-		address = upstream
+		if socksReply(conn, 0) == nil {
+			p.serveDNSTCP(conn, input, upstreams)
+		}
+		return
 	}
+	address := destination.String()
 	ctx, cancel := context.WithTimeout(p.ctx, dialTimeout)
 	defer cancel()
 	remote, err := p.pool.Dial(ctx, address)

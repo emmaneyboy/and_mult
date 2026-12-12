@@ -54,6 +54,8 @@ internal fun SettingsPage(
     changeTheme: (AppThemeMode) -> Unit,
     backButtonBehavior: BackButtonBehavior,
     changeBackButtonBehavior: (BackButtonBehavior) -> Unit,
+    ignoringBatteryOptimizations: Boolean,
+    manageBatteryOptimizations: (Boolean) -> Unit,
     save: (VpnSettings) -> Unit
 ) {
     var tunnelMode by rememberSaveable(settings) { mutableStateOf(settings.tunnelMode) }
@@ -133,6 +135,24 @@ internal fun SettingsPage(
                     Text("On other screens, Back returns to Overview. This preference applies when Back is pressed on Overview.",
                         style = MaterialTheme.typography.bodySmall)
                     Text("Changes apply immediately.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item {
+                SettingsCard("Battery and background activity") {
+                    SettingSwitch("Ignore battery optimizations", ignoringBatteryOptimizations, true,
+                        manageBatteryOptimizations)
+                    Text(if (ignoringBatteryOptimizations) {
+                        "Android battery optimization is disabled for this app. You can turn it off in Android's battery optimization settings."
+                    } else {
+                        "Android may defer tunnel probes and reconnect attempts in Doze when the screen is off. " +
+                            "The recommended 120-second keep-alive interval uses fewer probes. You can optionally request an exemption."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { manageBatteryOptimizations(!ignoringBatteryOptimizations) }) {
+                        Text(if (ignoringBatteryOptimizations) "Manage battery optimization" else "Request unrestricted background use")
+                    }
+                    Text("This is optional and only opens Android's system prompt or settings after you choose it. " +
+                        "It does not guarantee every manufacturer's unrestricted mode or override Battery Saver and data policies.",
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
             item {
@@ -227,16 +247,23 @@ internal fun SettingsPage(
             item {
                 SettingsCard("Keep alive") {
                     SettingSwitch("Check tunnel health", keepAlive, !busy) { keepAlive = it }
+                    Text(if (ignoringBatteryOptimizations) {
+                        "Default: ${VpnSettings.DEFAULT_KEEP_ALIVE_INTERVAL} seconds. Shorter intervals detect failures sooner but send more probes."
+                    } else {
+                        "Recommended without unrestricted battery use: ${VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL} seconds. " +
+                            "Shorter intervals detect failures sooner but send more probes."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(enabled = !busy && keepAlive &&
+                        interval != VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL.toString(),
+                        onClick = { interval = VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL.toString() }) {
+                        Text("Use recommended 120-second interval")
+                    }
                     NumberSetting("Check interval (seconds)", interval, { interval = it },
                         "${VpnSettings.MIN_KEEP_ALIVE_INTERVAL}–${VpnSettings.MAX_KEEP_ALIVE_INTERVAL} seconds. Default: ${VpnSettings.DEFAULT_KEEP_ALIVE_INTERVAL}.", !busy)
                     NumberSetting("Response timeout (seconds)", timeout, { timeout = it },
                         "${VpnSettings.MIN_KEEP_ALIVE_TIMEOUT}–${VpnSettings.MAX_KEEP_ALIVE_TIMEOUT} seconds. Default: ${VpnSettings.DEFAULT_KEEP_ALIVE_TIMEOUT}.", !busy)
-                    val batteryFriendly = VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL.toString()
-                    OutlinedButton(enabled = !busy && keepAlive && interval != batteryFriendly, onClick = { interval = batteryFriendly }) {
-                        Text("Use battery-friendly interval")
-                    }
                     Text("When Android restricts network access in Doze, new probes and retries wait. " +
-                        "A $batteryFriendly-second interval reduces probe activity while the network is available.",
+                        "A running tunnel remains a foreground service; Android or manufacturer policies may still affect it.",
                         style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(target, { target = it }, enabled = !busy, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         label = { Text("Forwarding target (optional IP[:port])") },

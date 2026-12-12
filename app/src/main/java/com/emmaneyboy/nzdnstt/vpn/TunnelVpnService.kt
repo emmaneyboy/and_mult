@@ -45,9 +45,17 @@ class TunnelVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private val deviceIdle = MutableStateFlow(false)
+    private val screenInteractive = MutableStateFlow(false)
+    private val monitorContext = MutableStateFlow(0)
     private val idleChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            refreshDeviceIdle()
+            when (intent.action) {
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> refreshDeviceIdle()
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_SCREEN_OFF -> {
+                    refreshDeviceIdle()
+                    refreshScreenInteractive()
+                }
+            }
             if (sessionClones.isNotEmpty()) updateVpn()
         }
     }
@@ -65,19 +73,44 @@ class TunnelVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
-        val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        val filter = IntentFilter(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(idleChanges, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(idleChanges, filter)
         }
+        refreshScreenInteractive()
         refreshDeviceIdle()
+    }
+
+    private fun refreshScreenInteractive() {
+        val interactive = powerManager?.isInteractive == true
+        if (screenInteractive.value != interactive) {
+            screenInteractive.value = interactive
+            monitorContext.value++
+        }
     }
 
     private fun refreshDeviceIdle() {
         val idle = powerManager?.let { it.isDeviceIdleMode && !it.isIgnoringBatteryOptimizations(packageName) } == true
         if (proxyPassword != null) NativeCore.setKeepAlivePaused(idle)
-        deviceIdle.value = idle
+        if (deviceIdle.value != idle) {
+            deviceIdle.value = idle
+            monitorContext.value++
+        }
+    }
+
+    private suspend fun waitForMonitorInterval() {
+        val currentContext = monitorContext.value
+        val interval = when {
+            deviceIdle.value -> DOZE_MONITOR_INTERVAL_MS
+            !screenInteractive.value -> SCREEN_OFF_MONITOR_INTERVAL_MS
+            else -> ACTIVE_MONITOR_INTERVAL_MS
+        }
+        withTimeoutOrNull(interval) { monitorContext.first { it != currentContext } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -142,7 +175,7 @@ class TunnelVpnService : VpnService() {
         scope.launch { manager.configuration.collect { if (it != null) applyConfiguration(it) } }
         scope.launch {
             while (!stopping) {
-                delay(NATIVE_POLL_MS)
+                waitForMonitorInterval()
                 if (stopping) break
                 manager.traffic.sample()
                 if (!NativeCore.proxyRunning() || (bridgeReady && bridge?.running != true)) {
@@ -311,7 +344,7 @@ class TunnelVpnService : VpnService() {
                         lastKeepAliveMillis = stats.lastKeepAliveMillis, draining = drainStartedAt != null))
                     if (SystemClock.elapsedRealtime() - connectedAt >= STABLE_CONNECTION_MS &&
                         (!settings.keepAliveEnabled || stats.lastKeepAliveMillis != null)) retriesUsed = 0
-                    delay(NATIVE_POLL_MS)
+                    waitForMonitorInterval()
                 }
             }
             release(worker)
@@ -500,7 +533,9 @@ class TunnelVpnService : VpnService() {
     }
 
     companion object {
-        private const val NATIVE_POLL_MS = 1_000L
+        private const val ACTIVE_MONITOR_INTERVAL_MS = 2_000L
+        private const val SCREEN_OFF_MONITOR_INTERVAL_MS = 15_000L
+        private const val DOZE_MONITOR_INTERVAL_MS = 60_000L
         private const val STABLE_CONNECTION_MS = 60_000L
         private const val TUN_START_MS = 300L
         private const val IDLE_RETRY_MESSAGE = "Waiting for Android to allow network access (Doze)."

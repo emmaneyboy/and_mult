@@ -89,6 +89,8 @@ internal fun TunnelScreen(
     changeTheme: (AppThemeMode) -> Unit,
     backButtonBehavior: BackButtonBehavior,
     changeBackButtonBehavior: (BackButtonBehavior) -> Unit,
+    ignoringBatteryOptimizations: Boolean,
+    manageBatteryOptimizations: (Boolean) -> Unit,
     minimize: () -> Unit,
     exit: () -> Unit
 ) {
@@ -254,7 +256,8 @@ internal fun TunnelScreen(
                             Page.SETTINGS -> {
                                 val runtime by manager.runtime.collectAsStateWithLifecycle()
                                 SettingsPage(config.settings, notificationAccess, runtime, busy, manageNotifications,
-                                    themeMode, changeTheme, backButtonBehavior, changeBackButtonBehavior) { draft ->
+                                    themeMode, changeTheme, backButtonBehavior, changeBackButtonBehavior,
+                                    ignoringBatteryOptimizations, manageBatteryOptimizations) { draft ->
                                     model.submit {
                                         manager.saveSettings(draft)
                                         if (!draft.showDisconnectedNotification && manager.vpn.value.state == VpnState.OFF) {

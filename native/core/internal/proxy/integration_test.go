@@ -159,6 +159,28 @@ func TestDNSTTToSOCKS(t *testing.T) {
 		}
 		checkDNSReply(t, reply, query.ID, resolver.answerIP)
 	}
+	checkDNSOverUDP(t, dnsConn, []byte{1, 8, 8, 8, 8, 0, 53}, queryWire, query.ID, 1)
+
+	fallbackProxy, err := Start("127.0.0.1:0", &pool, DNSUpstreams{"192.0.2.99:53", testssh.DNS2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fallbackProxy.Close)
+	fallbackConn := socksRequest(t, fallbackProxy, []byte{5, hevForwardUDP, 0, 1, 0, 0, 0, 0, 0, 0}, 0)
+	defer fallbackConn.Close()
+	checkDNSOverUDP(t, fallbackConn, []byte{1, 10, 77, 0, 2, 0, 53}, queryWire, query.ID, 2)
+
+	fallbackTCP := socksRequest(t, fallbackProxy,
+		append([]byte{5, socksConnect, 0}, []byte{1, 10, 77, 0, 2, 0, 53}...), 0)
+	defer fallbackTCP.Close()
+	if err := wire.WriteFrame16(fallbackTCP, queryWire); err != nil {
+		t.Fatal(err)
+	}
+	tcpAnswer, err := wire.ReadFrame16(fallbackTCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkDNSReply(t, tcpAnswer, query.ID, 2)
 	draining := socksRequest(t, proxy, request, 0)
 	if !pool.SetDraining(third, true) {
 		t.Fatal("could not drain a running clone")
@@ -173,6 +195,21 @@ func TestDNSTTToSOCKS(t *testing.T) {
 	}
 	checkEcho(t, socksRequest(t, proxy, request, 0), []byte("accepts new connections again"))
 	pool.Remove(third)
+}
+
+func checkDNSOverUDP(t *testing.T, conn *net.TCPConn, destination, query []byte, id uint16, answerIP byte) {
+	t.Helper()
+	header := append([]byte{byte(3 + len(destination))}, destination...)
+	datagram := binary.BigEndian.AppendUint16(nil, uint16(len(query)))
+	datagram = append(datagram, header...)
+	if err := wire.WriteAll(conn, append(datagram, query...)); err != nil {
+		t.Fatal(err)
+	}
+	prefix := readBytes(t, conn, 2+len(header))
+	if !bytes.Equal(prefix[2:], header) {
+		t.Fatalf("invalid hev DNS reply header: %x", prefix)
+	}
+	checkDNSReply(t, readBytes(t, conn, int(binary.BigEndian.Uint16(prefix))), id, answerIP)
 }
 
 func checkDNSReply(t *testing.T, reply []byte, id uint16, answerIP byte) {

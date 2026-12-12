@@ -28,7 +28,7 @@ data class VpnSettings(
     val tunnelMode: TunnelMode = TunnelMode.MULTIPLE,
     val retryCount: Int = 3,
     val keepAliveEnabled: Boolean = true,
-    val keepAliveIntervalSeconds: Int = DEFAULT_KEEP_ALIVE_INTERVAL,
+    val keepAliveIntervalSeconds: Int = BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL,
     val keepAliveTimeoutSeconds: Int = DEFAULT_KEEP_ALIVE_TIMEOUT,
     val keepAliveTarget: String = "",
     val sendBufferBytes: Int = DEFAULT_BUFFER_BYTES,
@@ -71,9 +71,9 @@ data class VpnSettings(
 
     companion object {
         const val DEFAULT_DNS = "1.1.1.1:53"
-        const val DEFAULT_KEEP_ALIVE_INTERVAL = 25
-        const val DEFAULT_KEEP_ALIVE_TIMEOUT = 20
         const val BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL = 120
+        const val DEFAULT_KEEP_ALIVE_INTERVAL = BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL
+        const val DEFAULT_KEEP_ALIVE_TIMEOUT = 20
         const val MIN_KEEP_ALIVE_INTERVAL = 5
         const val MAX_KEEP_ALIVE_INTERVAL = 900
         const val MIN_KEEP_ALIVE_TIMEOUT = 1

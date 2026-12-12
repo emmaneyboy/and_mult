@@ -60,6 +60,16 @@ class ProfileFilesTest {
     }
 
     @Test
+    fun missingKeepAliveIntervalUsesBatteryFriendlyDefault() {
+        val configuration = decodeConfiguration(JSONObject("""
+            {"profiles":[],"clones":[],"vpnSettings":{"keepAliveEnabled":true}}
+        """.trimIndent()))
+
+        assertEquals(VpnSettings.BATTERY_FRIENDLY_KEEP_ALIVE_INTERVAL,
+            configuration.settings.keepAliveIntervalSeconds)
+    }
+
+    @Test
     fun savesIndependentIncludeAndExcludeSelectionsForEveryMode() {
         val includePackages = setOf("com.example.browser", "com.example.mail")
         val excludePackages = setOf("com.example.video")

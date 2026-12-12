@@ -44,12 +44,13 @@ type Config struct {
 }
 
 type Pool struct {
-	mu              sync.Mutex
-	nextID          int64
-	clones          map[int64]*sshClone
-	mode            balanceMode
-	sequence        uint64
-	keepAlivePaused bool
+	mu               sync.Mutex
+	nextID           int64
+	clones           map[int64]*sshClone
+	mode             balanceMode
+	sequence         uint64
+	keepAlivePaused  bool
+	keepAliveChanged chan struct{}
 }
 
 type sshClone struct {

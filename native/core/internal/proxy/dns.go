@@ -20,24 +20,36 @@ const (
 	dnsIdleTimeout     = 65 * time.Second
 	dnsWriteTimeout    = 5 * time.Second
 	dnsExchangeTimeout = 18 * time.Second
+	dnsAttemptTimeout  = 4 * time.Second
+	dnsRetryDelay      = 100 * time.Millisecond
+	dnsAttempts        = 2
 	maxDNSQuery        = 4096
 )
 
 type DNSUpstreams [2]string
 
-func (d DNSUpstreams) lookup(host string) (string, bool) {
+func (d DNSUpstreams) candidates(host string) []string {
+	var candidates []string
 	switch host {
 	case virtualDNS1:
-		return d[0], true
+		candidates = append(candidates, d[0], d[1])
 	case virtualDNS2:
-		return d[1], d[1] != ""
+		candidates = append(candidates, d[1], d[0])
 	default:
-		return "", false
+		candidates = append(candidates, d[0], d[1])
 	}
+	unique := candidates[:0]
+	seen := make(map[string]bool, len(candidates))
+	for _, upstream := range candidates {
+		if upstream != "" && !seen[upstream] {
+			seen[upstream] = true
+			unique = append(unique, upstream)
+		}
+	}
+	return unique
 }
 
-// Serve only the DNS addresses advertised by VpnService. SSH transports TCP,
-// so forward these DNS datagrams as DNS-over-TCP via the selected SSH server.
+// SSH transports TCP, so forward DNS datagrams as DNS-over-TCP via the selected SSH server.
 func (p *Server) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 	for {
 		conn.SetReadDeadline(time.Now().Add(dnsIdleTimeout))
@@ -58,15 +70,15 @@ func (p *Server) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 		if err != nil || d.Buffered() != 0 || destination.port != 53 {
 			return
 		}
-		upstream, _ := p.dns.lookup(destination.address)
-		if upstream == "" {
+		upstreams := p.dns.candidates(destination.address)
+		if len(upstreams) == 0 {
 			return
 		}
 		query := make([]byte, size)
 		if _, err := io.ReadFull(input, query); err != nil {
 			return
 		}
-		answer := p.dnsAnswer(query, upstream)
+		answer := p.dnsAnswer(query, upstreams)
 		if answer == nil {
 			continue
 		}
@@ -80,19 +92,96 @@ func (p *Server) serveDNS(conn *net.TCPConn, input *bufio.Reader) {
 	}
 }
 
-func (p *Server) dnsAnswer(query []byte, upstream string) []byte {
+func (p *Server) dnsAnswer(query []byte, upstreams []string) []byte {
 	msg, err := dns.MessageFromWireFormat(query)
 	if err != nil || len(msg.Question) != 1 || msg.Flags&0xf800 != 0 {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, dnsExchangeTimeout)
 	defer cancel()
-	answer := p.exchangeDNS(ctx, query, upstream)
-	if len(answer) < 12 || !bytes.Equal(answer[:2], query[:2]) || answer[2]&0x80 == 0 {
-		// Report SERVFAIL over the tunnel. Never fall back to a direct DNS query.
-		answer = nil
+	return fitDNSAnswer(msg, p.exchangeDNSFallback(ctx, query, upstreams))
+}
+
+func (p *Server) dnsTCPAnswer(query []byte, upstreams []string) []byte {
+	msg, err := dns.MessageFromWireFormat(query)
+	if err != nil || len(msg.Question) != 1 || msg.Flags&0xf800 != 0 {
+		return nil
 	}
-	return fitDNSAnswer(msg, answer)
+	ctx, cancel := context.WithTimeout(p.ctx, dnsExchangeTimeout)
+	defer cancel()
+	answer := p.exchangeDNSFallback(ctx, query, upstreams)
+	if len(answer) == 0 {
+		return fitDNSAnswer(msg, nil)
+	}
+	return answer
+}
+
+func (p *Server) exchangeDNSFallback(ctx context.Context, query []byte, upstreams []string) []byte {
+	var lastAnswer []byte
+	attempts := 1
+	if len(upstreams) == 1 {
+		attempts = dnsAttempts
+	}
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt != 0 {
+			timer := time.NewTimer(dnsRetryDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return lastAnswer
+			case <-timer.C:
+			}
+		}
+		for _, upstream := range upstreams {
+			attemptCtx, cancel := context.WithTimeout(ctx, dnsAttemptTimeout)
+			answer := p.exchangeDNS(attemptCtx, query, upstream)
+			cancel()
+			if len(answer) < 12 || !bytes.Equal(answer[:2], query[:2]) || answer[2]&0x80 == 0 {
+				continue
+			}
+			lastAnswer = answer
+			if dnsResponseNeedsFallback(answer) {
+				continue
+			}
+			return answer
+		}
+	}
+	return lastAnswer
+}
+
+func dnsResponseNeedsFallback(answer []byte) bool {
+	if len(answer) < 4 {
+		return false
+	}
+	rcode := answer[3] & 0x0f
+	return rcode == 2 || rcode == 5 // SERVFAIL or REFUSED
+}
+
+func (p *Server) serveDNSTCP(conn *net.TCPConn, input *bufio.Reader, upstreams []string) {
+	for {
+		conn.SetReadDeadline(time.Now().Add(dnsIdleTimeout))
+		var prefix [2]byte
+		if _, err := io.ReadFull(input, prefix[:]); err != nil {
+			return
+		}
+		size := int(binary.BigEndian.Uint16(prefix[:]))
+		if size < 12 || size > maxDNSQuery {
+			return
+		}
+		query := make([]byte, size)
+		if _, err := io.ReadFull(input, query); err != nil {
+			return
+		}
+		answer := p.dnsTCPAnswer(query, upstreams)
+		if answer == nil {
+			return
+		}
+		binary.BigEndian.PutUint16(prefix[:], uint16(len(answer)))
+		conn.SetWriteDeadline(time.Now().Add(dnsWriteTimeout))
+		if wire.WriteAll(conn, append(prefix[:], answer...)) != nil {
+			return
+		}
+	}
 }
 
 func fitDNSAnswer(query dns.Message, answer []byte) []byte {
